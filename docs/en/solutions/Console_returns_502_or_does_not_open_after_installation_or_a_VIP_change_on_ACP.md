@@ -19,6 +19,7 @@ The console host does not answer, the browser receives HTTP 502 from ALB, or the
 
 - After a new ACP 4.4 installation, the platform opens with an nginx `502`, although every Pod is `Running`.
 - A new `global` installation stays on the repository initialization step (`初始化仓库配置`).
+- An ACP 4.4 installation stops before the port 8080 installation page, with an error that the Core Package and the plugin package versions do not match, although the Core Package and every copied package are 4.4.
 - An EIP is bound to the cluster, but the management page does not load through it.
 - A business cluster reports an `alive` error, and the console cannot operate it.
 - Web CLI drops a few seconds after it opens, and real-time log follow does the same.
@@ -42,7 +43,7 @@ From ACP 4.4 the web console is not part of the Core Package. The Required Align
 - Alauda Container Platform Cluster Essentials
 - Alauda Container Platform GatewayAPI Plugin
 
-If they are missing, the console Pods, Services, and Endpoints are never created and ALB returns 502. Leaving out a single one gives the same 502: every Pod is `Running` and the `alb2-controller` log can even show 200 responses from the login chain. Copying additional marketplace packages beyond this set into `plugins/` makes `setup.sh` fail.
+If they are missing, the console Pods, Services, and Endpoints are never created and ALB returns 502. Leaving out a single one gives the same 502: every Pod is `Running` and the `alb2-controller` log can even show 200 responses from the login chain. Copying additional marketplace packages beyond this set into `plugins/` makes `setup.sh` fail. The installer processes every package it finds in `plugins/`, and the failure is reported as a version mismatch between the Core Package and the plugin packages, even when all of them are 4.4 builds.
 
 ### Cause 2: kubelet does not start because required kernel parameters are missing
 
@@ -89,6 +90,15 @@ Web CLI opens (status 101) and dies a few seconds later. The ALB rule `cpaas-sys
    Copy exactly the eight Required Aligned Extensions (and no other marketplace packages) into `plugins/`, run `cleanup.sh` on each node, then run `setup.sh` as documented. ALB stops returning 502 once the console Service has Endpoints.
 
 If DNS problems stopped Kubernetes from coming up during the same installation, fix DNS and finish the cluster installation first; that is a separate, earlier fault.
+
+If `setup.sh` itself stopped with the Core Package and plugin package version mismatch, the cluster was not installed yet and no cleanup of the nodes is involved. Remove from `plugins/` every package that neither came with the extracted Core Package nor is one of the eight Required Aligned Extensions, then run `setup.sh` again. To see which packages the Core Package brought, list its archive:
+
+```bash
+tar -tf <core-package-archive> | grep 'plugins/'
+ls <core-package>/plugins/
+```
+
+When only those packages remain, the installer starts minialauda (`Ready after ...`, `start minialauda [done]`) and prompts to open the port 8080 page to install `global`. Install the other Extensions after the platform installation.
 
 ### Cause 2: kubelet does not start because required kernel parameters are missing
 
@@ -190,6 +200,7 @@ kubectl get pods,svc,endpoints -A | grep -Ei 'frontend|console'
 
 ```text
 ALB 502, no console Endpoints on a new 4.4 installation, or one extension missing -> Cause 1
+setup.sh reports a Core/plugin package version mismatch, extra packages in plugins/ -> Cause 1
 kubelet inactive, installation stuck on repository initialization              -> Cause 2
 EIP silent, vipmode is not arp                                                  -> Cause 3
 alive CrashLoopBackOff, alive.yaml names a NIC that does not exist             -> Cause 4

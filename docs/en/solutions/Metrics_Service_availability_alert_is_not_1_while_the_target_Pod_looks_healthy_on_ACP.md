@@ -61,6 +61,8 @@ An error has occurred while serving metrics: collected metric "kubelet_container
 
 When storage on the node had been cleaned by hand earlier, leftovers most likely made that container's metric conflict.
 
+Exited containers left on the node produce the same conflict. The alert reads `kubelet的健康程度！=1` (kubelet health != 1). In the targets of `serviceMonitor/cpaas-system/kube-prometheus-exporter-kubelets`, only that node's `https://<node>:10250/metrics` target is `DOWN` with `server returned HTTP status 500 Internal Server Error`, while `systemctl status kubelet` on the node shows `active (running)`. The metrics error then lists several containers of the same namespace, each with `kubelet_container_log_filesystem_used_bytes ... was collected before with the same name and label values`, and the kubelet log can repeat `"Unable to fetch container log stats" err="failed to get fsstats for \"/var/log/pods/...\": no such file or directory"`. Removing the exited containers on that node clears the duplicate series.
+
 ## Resolution
 
 ### Cause 1: the node firewall blocks the metrics port
@@ -187,6 +189,21 @@ The scrape recovers and the alert clears.
 
 After the restart the duplicate data is gone and the kubelet health of the node recovers.
 
+3. If the error lists several containers, or the duplicates remain after the Pod is recreated, look for exited containers on that node and remove them:
+
+   > **Warning:** Removing an exited container deletes it and its log; `kubectl logs --previous` for that container no longer works. Running containers are not touched. Precondition: the kubelet metrics error names containers on this node, and you have saved any exited-container logs you still need. There is no rollback for a removed container.
+
+   ```bash
+   # containerd, or Docker through cri-dockerd
+   crictl ps -a --state exited
+   crictl rm <container-id>
+   # Docker runtime
+   docker ps -a --filter status=exited
+   docker rm <container-id>
+   ```
+
+   Fetch the kubelet metrics again (step 1). A full response without `An error has occurred while serving metrics` means the target turns `UP` at the next scrape.
+
 ## Diagnostic Steps
 
 1. Read the alert labels and query `up` for that namespace and Service. `up=0` with a Running Pod is this article.
@@ -205,4 +222,4 @@ After the restart the duplicate data is gone and the kubelet health of the node 
 
 6. Targets page shows `server gave HTTP response to HTTPS client` on ALB endpoints after an image change: Cause 5.
 
-7. Kubelet health flapping on one node, and the kubelet metrics endpoint returns `was collected before with the same name and label values`: Cause 6.
+7. Kubelet health flapping on one node, and the kubelet metrics endpoint returns `was collected before with the same name and label values`: Cause 6. The same signature behind a kubelet target that is `DOWN` with `server returned HTTP status 500 Internal Server Error` while kubelet is `active (running)` is also Cause 6; check for exited containers on that node.
