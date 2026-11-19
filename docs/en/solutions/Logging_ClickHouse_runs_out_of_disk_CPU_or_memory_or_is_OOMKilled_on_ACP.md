@@ -21,6 +21,7 @@ The log store is ClickHouse, not Elasticsearch, and one of these happens:
 - A log query returns a memory error, or the console shows no logs.
 - A node hits 100% disk, and Kube-OVN, backup and the log pods fail together.
 - ClickHouse pods restart with exit code `137`, or with `OOMKilled` in their events.
+- `/cpaas` on the logging ClickHouse nodes stays near 90%, disk or `/cpaas: Running out of free inodes` alerts repeat, and a one-off cleanup does not last.
 
 Two different ClickHouse installations appear in these problems, and cleaning one does not fix the other:
 
@@ -64,6 +65,10 @@ Exit code `137` means only that the container received SIGKILL. A kernel out-of-
 ### Cause 6: A ClickHouse managed by its own ClickHouseInstallation restarts with OOMKilled
 
 The container of a ClickHouse that is not the logging plugin keeps restarting, and its events show OOM. The instance is a `ClickHouseInstallation` in its own namespace, for example with pod template `clickhouse:21.8` and container `clickhouse-pod`. The fix is made on the ClickHouseInstallation, because the operator rebuilds the StatefulSet from it. Raise the memory requests and limits of `clickhouse-pod` (to 8Gi in a confirmed fix). Set `max_server_memory_usage` below the limit (6Gi, `6442450944`), so that ClickHouse refuses work before the kernel kills it.
+
+### Cause 7: /cpaas keeps filling because the log retention holds more data than the disk
+
+The space under `/cpaas/data` is held by the logging ClickHouse, mainly the application and platform log tables of the `observability` database (`log_workload`, `log_platform`, `log_kubernetes`, `audit`), not by slow-query or leftover data. ClickHouse removes only data older than the retention days set on the log storage plugin. When the daily log volume multiplied by the retention days is larger than the disk, `/cpaas` fills again after every manual cleanup. Shortening the retention on the plugin lets the expired data be removed automatically and frees the space on all logging nodes.
 
 ## Resolution
 
@@ -214,6 +219,23 @@ The container of a ClickHouse that is not the logging plugin keeps restarting, a
 
 3. Watch that the restarts stop.
 
+### Cause 7: /cpaas keeps filling because the log retention holds more data than the disk
+
+1. Confirm that the `observability` log tables hold the space (Diagnostic Steps, step 4).
+
+2. Shorten the retention: in **Administrator** > **Marketplace** > **Cluster Plugins**, select the cluster that runs the log storage (for example `global`), open **Alauda Container Platform Log Storage for ClickHouse**, click **Update**, and lower the retention days of the log types that dominate.
+
+   > **Warning:** Logs older than the new retention are deleted and can no longer be queried. Precondition: the owner agreed to the new number of days and you noted the old values. Rollback: set the previous values again; deleted logs do not come back.
+
+3. ClickHouse removes the expired data in the background. Check `df -h /cpaas` on each logging node again after a few hours.
+
+4. Measure the real daily volume over several days, then either expand `/cpaas` on every logging node or keep a retention whose daily volume times days fits the disk. Run in any logging ClickHouse pod:
+
+   ```bash
+   kubectl -n cpaas-system exec <ck-pod> -c clickhouse -- clickhouse-client --query \
+     "SELECT table, partition AS date, formatReadableSize(sum(bytes_on_disk)) AS size_on_disk, sum(rows) AS rows FROM system.parts WHERE database = 'observability' AND active AND partition >= toString(today() - 7) GROUP BY table, partition ORDER BY table, partition DESC"
+   ```
+
 ## Diagnostic Steps
 
 1. Separate the ClickHouse installations:
@@ -234,8 +256,18 @@ The container of a ClickHouse that is not the logging plugin keeps restarting, a
    | `cpaas-system` components dominate the log volume in the console | Cause 4 |
    | Logging ClickHouse pods whose last exit code is 137, without days of failed liveness probes on `8123` | Cause 5 |
    | A ClickHouse outside the logging plugin with container `clickhouse-pod`, last state `OOMKilled` | Cause 6, change the ClickHouseInstallation and not the StatefulSet |
+| `/cpaas` near full on the logging nodes, held by `observability` tables | Cause 7 |
 
 3. The monitoring graphs of the node can stay low while a container is killed. `dmesg` reports `Memory cgroup out of memory` when a container hits its own limit, regardless of node memory.
+
+4. For a full `/cpaas`, find what holds the space. Cause 7 matches when `du` ends in the logging ClickHouse data and `observability` log tables lead the list:
+
+   ```bash
+   df -hT /cpaas
+   du -xhd2 /cpaas/data | sort -h | tail -20
+   kubectl -n cpaas-system exec <ck-pod> -c clickhouse -- clickhouse-client --query \
+     "SELECT database, table, formatReadableSize(sum(bytes_on_disk)) AS size FROM system.parts WHERE active GROUP BY database, table ORDER BY sum(bytes_on_disk) DESC LIMIT 20"
+   ```
 
 ## Related Information
 
