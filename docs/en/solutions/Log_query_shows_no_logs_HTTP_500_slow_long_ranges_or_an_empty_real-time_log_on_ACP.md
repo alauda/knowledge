@@ -69,6 +69,12 @@ The business cluster's `nevermore` is Ready, `razor` logs authentication failure
 
 Port 11781 is another port that centralized logging uses between the global and business clusters. A closed 11781 can appear beside the 6443 break without being its cause. Do not disable 11781 on a centralized-logging design that still needs it. Port 11780 on the log cluster's load balancer is the log sink port from platform 4.0 onward, so log shipping connections land on it. A connection count on 11780 that rises from almost 0 to several thousand after an upgrade to 4.0 is expected.
 
+### Cause 6: Queries return HTTP 500 with cluster not found because courier cannot list clusters
+
+A business cluster stores its own logs in ClickHouse, and the log tables in ClickHouse hold current rows for that cluster. The log query page still shows `共 0 条日志` ("0 logs in total") with the message `cluster <cluster> not found`. In the browser developer tools, the requests `/platform/logging.alauda.io/v2/clusters/<cluster>/logs/search?logType=kubernetes&...` and `.../aggregation?logType=kubernetes&...` return `500 Internal Server Error`, and fetching the cluster list fails with `Unauthorized`.
+
+This is a known issue in some platform versions, fixed in later versions. Restarting `courier-api` and `courier` on the global cluster restores log queries. The monitoring-page form of the same stale cluster view is described in [Monitoring pages stay empty because courier-api or apollo holds a stale cluster cache on ACP](./Monitoring_pages_stay_empty_because_courier-api_or_apollo_holds_a_stale_cluster_cache_on_ACP.md).
+
 ## Resolution
 
 ### Cause 1: Operations Center shows no logs while the whole pipeline is healthy, because the clock of the computer running the browser is wrong
@@ -157,6 +163,31 @@ Port 11781 is another port that centralized logging uses between the global and 
 
 3. Leave 11781 enabled when centralized logging is in use. Disable the 11781 load-balancer health check only after you have confirmed that nothing listens on it and the design does not need the port.
 
+### Cause 6: Queries return HTTP 500 with cluster not found because courier cannot list clusters
+
+1. Confirm the signature. In the browser developer tools, the log query response is HTTP 500 with `cluster <cluster> not found` (not `unknown action: aggregation`, which is Cause 4). On the global cluster, check the courier logs for the failed cluster list:
+
+   ```bash
+   kubectl get deploy -n cpaas-system | grep courier
+   kubectl -n cpaas-system logs deploy/courier --tail=200 | grep -Ei 'unauthorized|clusters'
+   kubectl -n cpaas-system logs deploy/courier-api --tail=200 | grep -Ei 'unauthorized|not found'
+   ```
+
+2. Restart `courier-api`, then `courier`. Use the Deployment names printed by the first command if they differ.
+
+   > **Warning:** Restarting `courier-api` and `courier` on the global cluster fails in-flight log, monitoring and inspection requests in the console until the new Pods are `Ready`; those requests can be retried. Precondition: only when ClickHouse holds current rows for the cluster, the log query returns HTTP 500 with `cluster <cluster> not found`, and the cluster list fails with `Unauthorized`. Rollback: none needed; the rollout does not change the spec.
+
+   ```bash
+   kubectl -n cpaas-system rollout restart deploy/courier-api
+   kubectl -n cpaas-system rollout status deploy/courier-api
+   kubectl -n cpaas-system rollout restart deploy/courier
+   kubectl -n cpaas-system rollout status deploy/courier
+   ```
+
+3. Run the log query again. The `logs/search` and `aggregation` requests should return HTTP 200 and the page should list the logs.
+
+4. The restart is a workaround. If the problem returns, plan an upgrade to a platform version that includes the fix.
+
 ## Diagnostic Steps
 
 1. Open the browser developer tools on the failing page and read the log query request:
@@ -168,6 +199,7 @@ Port 11781 is another port that centralized logging uses between the global and 
    | A narrow range works and a wide one fails, or small results take minutes | Cause 3 |
    | HTTP 500 with `unknown action: aggregation` | Cause 4, read global `apollo` for `cache error` |
    | Queries empty for one business cluster only, with `razor` authentication failures there | Cause 5, test 6443 from the global nodes |
+   | HTTP 500 with `cluster <cluster> not found`, and the cluster list fails with `Unauthorized` | Cause 6, read the global `courier` and `courier-api` logs |
 
 2. To confirm that the store holds the rows, query ClickHouse directly from a replica pod:
 
@@ -182,7 +214,7 @@ Port 11781 is another port that centralized logging uses between the global and 
    ORDER BY timestamp DESC LIMIT 20;
    ```
 
-   Rows here with nothing on the page point to the display path (Causes 1, 2 and 4).
+   Rows here with nothing on the page point to the display path (Causes 1, 2, 4 and 6).
 
 3. A 401 or 403 on the query request is an authentication problem and not covered here.
 
