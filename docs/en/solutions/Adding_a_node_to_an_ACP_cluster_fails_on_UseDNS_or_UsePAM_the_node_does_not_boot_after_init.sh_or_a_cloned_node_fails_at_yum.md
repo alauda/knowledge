@@ -19,6 +19,8 @@ ProductsVersion: []
   shutil.Error: Destination path '/etc/yum.repos.d/temp/temp_repo_0.repo' already exists
   ```
 
+- Adding a compute node to a workload cluster times out at the node check. The cluster-api component log shows connections to port 22 of the new node timing out, yet port 22 of the node answers when it is tested by hand from the host and from inside the component's container.
+
 Related articles: "Preparing a host before adding it to an ACP cluster: node check items, disks, init script, DefaultTasksMax, root access" covers what to prepare; "Which operating systems, kernels, and CPU architectures can run in an ACP cluster" covers an add that fails with an unsupported operating system.
 
 ## Root Cause
@@ -36,6 +38,10 @@ The `config cgroup nokmem` step of the initialization script writes kernel param
 ### Cause 3: a cloned node carries the yum repository backup of the original node
 
 The yum task backs up the existing repository files by moving them into `/etc/yum.repos.d/temp/`. A machine cloned from an existing node (even after a cleanup script from another environment was run on it) still holds state from the original node, including `/etc/yum.repos.d/temp/temp_repo_0.repo`. The move then fails because the destination exists, and the install stops. The output can also show `setlocale: LC_ALL: cannot change locale (C.UTF-8)` warnings, which are not the failure. A freshly installed machine is added normally.
+
+### Cause 4: the burst of SSH connections during the add is blocked as brute forcing
+
+While it checks and adds a node, the platform opens many SSH connections to the node in a short time. A security control in the node's network can classify that burst as an SSH brute-force attempt and block the source. Port 22 then stops answering only while the add is running, so the node check times out, while a single test before or after the add connects. Once the network side stops treating these connections as an attack, the node is added normally.
 
 ## Resolution
 
@@ -88,6 +94,26 @@ The yum task backs up the existing repository files by moving them into `/etc/yu
 
 2. Replace the clone with a freshly installed machine and add that machine instead.
 
+### Cause 4: the burst of SSH connections during the add is blocked as brute forcing
+
+1. Find the cluster-api component and read its log for the port 22 timeouts:
+
+   ```bash
+   kubectl get deploy -A | grep cluster-api
+   kubectl -n <namespace> logs deploy/<cluster-api-deployment> --tail=500 | grep ':22'
+   ```
+
+2. Test port 22 of the node from a node of the cluster that runs that component, once while no add is running and again in a loop while the add is running:
+
+   ```bash
+   for i in $(seq 1 30); do nc -v -z -w 3 <node-ip> 22; sleep 2; done
+   ```
+
+   Connected before the add and `TIMEOUT` during it confirms this cause.
+
+3. Ask the network or security team to exempt SSH from the platform's nodes to the new node from brute-force or intrusion-prevention blocking, and to release any block already placed on those sources.
+4. Run the node check and add the node again.
+
 ## Diagnostic Steps
 
 1. Read the failed item of the availability check in the console.
@@ -95,3 +121,4 @@ The yum task backs up the existing repository files by moving them into `/etc/yu
    - Intermittent add failures: read the node's secure log (`/var/log/secure`, or `/var/log/auth.log` on Ubuntu) for `Failed password` from the platform's address next to `Accepted password` for the same user: Cause 1.
 2. A node that boots without the init script and does not boot after it: check whether the script contains a `nokmem` step (`grep -n -i nokmem init.sh`): Cause 2.
 3. `Installing basic packages using yum` fails with `temp_repo_0.repo' already exists`, and `ls /etc/yum.repos.d/temp/` lists files on a cloned machine: Cause 3.
+4. The node check times out, the cluster-api log shows port 22 timeouts to the node, and port 22 answers outside the add but not during it: Cause 4.

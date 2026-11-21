@@ -25,6 +25,7 @@ Related articles: [Pods fail on one Kube-OVN node after Docker or a second runti
 - A node that was powered off came back with a wrong clock, and `kube-ovn-cni` and `ovs-ovn` there cannot create Pods.
 - A node (for example a GPU node) was removed from the cluster, its hostname was changed, and after it rejoined, the component Pods on it are abnormal.
 - A newly added node stays abnormal because its OVN components do not run: `kube-ovn-cni` fails its probes with `dial tcp <node-ip>:10665: connect: connection refused`, and its log ends at `finish adding chassis annotation`.
+- In a newly created cluster, the network plugin never becomes ready on some of the nodes, those nodes cannot ping the gateway of the join subnet, and their `ovn-controller` log repeats `tcp:<ip>:6642: connection attempt timed out` for every control-plane node, although `ping` from the node to the control-plane nodes works.
 
 Each cause below is a property of the host: its interface names, its clock, its identity in the OVN database, or its network path to the OVN databases.
 
@@ -69,6 +70,8 @@ When a node is removed, renamed and joined again (seen on ACP 3.12), the OVN sou
 The OVN northbound and southbound databases (`ovsdb-server` in the `ovn-central` Pods on the control-plane nodes) listen on TCP `6641` and `6642`. `ovn-controller` in the `ovs-ovn` Pod of every node connects to the southbound database, and the ACP communication matrix lists `6641` to `6644` as ports that must be reachable between the cluster nodes. When a firewall between a new node and the `ovn-central` nodes drops this traffic, the OVN components on the new node cannot run, so `kube-ovn-cni` never becomes ready and the node stays abnormal (seen on ACP 3.12, Kube-OVN `v1.9.25`).
 
 The `kube-ovn-cni` log looks healthy up to its last line: it connects to the API server and ends at `finish adding chassis annotation`, without an error that names the databases. The kubelet probes on port `10665` fail with `connection refused`. From the new node, a TCP test to `6641` and `6642` on the `ovn-central` nodes times out, while the same test from a working node connects.
+
+The same block affects the nodes of a newly created cluster: only the nodes whose path to the `ovn-central` nodes drops TCP `6642` fail to get the network plugin ready, and they cannot ping the join subnet gateway. The `ovn-controller` log on such a node names the failure directly: `tcp:<ovn-central-node-ip>:6642: connection attempt timed out`, then `waiting 2 seconds before reconnect`, `waiting 4 seconds before reconnect`, and finally `continuing to reconnect in the background but suppressing further logging`. ICMP is not filtered by the same rule, so a successful `ping` to the control-plane nodes does not show that `6642` is open; only a TCP test does.
 
 ## Resolution
 
@@ -167,6 +170,14 @@ kubectl ko sbctl --columns=name,hostname list chassis | grep -A1 <new-hostname>
 
    `Ncat: TIMEOUT.` from the new node and `Ncat: Connected to <ip>:6641.` from a working node confirm this cause.
 
+   Where `nc` is not installed, `curl -v telnet://<ovn-central-node-ip>:6642` gives the same answer: it hangs at `Trying <ovn-central-node-ip>:6642...` when the port is blocked, and prints `Connected to` when it is open. On the node, the `ovn-controller` log shows the same failure:
+
+   ```bash
+   grep -h '6642' /var/log/ovn/ovn-controller.log | tail -20
+   ```
+
+   Expected for this cause: `tcp:<ovn-central-node-ip>:6642: connection attempt timed out`.
+
 2. Open TCP `6641` and `6642` from the new node to the `ovn-central` nodes on every firewall in the path: the network firewall between the subnets and, if one is active, the host firewall on both sides. Allow the other ports of the communication matrix for the new node at the same time, for example Geneve UDP `6081` and the kubelet and CNI ports; a blocked `6081` gives the symptoms in [Cross-node Pod traffic fails on the Kube-OVN Geneve overlay because of UDP 6081, TX offload or MTU on ACP](Cross_node_Pod_traffic_fails_on_the_Kube-OVN_Geneve_overlay_because_of_UDP_6081_TX_offload_or_MTU_on_ACP.md).
 
 3. Run the `nc` tests again until both ports connect, then watch the OVN Pods on the node:
@@ -202,4 +213,5 @@ kubectl ko sbctl --columns=name,hostname list chassis
 - A clock that differs from healthy nodes by more than a few seconds (often hours) after power-on is Cause 3.
 - A rejoined node whose old hostname is still listed in the chassis table is Cause 4.
 - A newly added node whose `kube-ovn-cni` log ends at `finish adding chassis annotation` and whose TCP tests to `6641` and `6642` on the `ovn-central` nodes time out is Cause 5. Do not restart `ovs-ovn` or clear OVS data for this signature before the ports are tested.
+- A node of a new cluster that cannot ping the join subnet gateway, whose `ovn-controller` log shows `tcp:<ip>:6642: connection attempt timed out`, and that can ping the control-plane nodes is also Cause 5; test TCP `6642`, not ICMP.
 - If Pods fail on the node with `no packets received from gateway` after Docker or another runtime was installed, or the node used to belong to another cluster, see the related article.

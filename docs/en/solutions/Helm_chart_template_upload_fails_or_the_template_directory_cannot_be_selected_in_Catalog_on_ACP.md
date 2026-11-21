@@ -16,6 +16,7 @@ Uploading a Helm chart so that it appears in Catalog does not work:
 - A plain chart package (`.tgz`) uploaded with `violet` fails, and the chart never appears under Catalog → Helm Charts.
 - The template upload does not become usable, and the `captain-controller` log shows that it cannot connect to port 80 of the Harbor VIP.
 - The template repository has no template directory to select, or the upload dialog cannot select one.
+- The built-in chart repository is shown as read-only and assigned to all projects, but it cannot be selected in a project, and Catalog → Add Template does not offer it, even to a user with the `platform-admin-system` role.
 
 Related articles: [Catalog does not list a Helm chart that is already in Harbor, or a newly uploaded chart version, on ACP](Catalog_does_not_list_a_Helm_chart_that_is_already_in_Harbor_or_a_newly_uploaded_chart_version_on_ACP.md).
 
@@ -32,6 +33,10 @@ The forwarding policy of the VIP in front of Harbor does not forward port 80, so
 ### Cause 3: the template directory is not created or the repository address hides it
 
 A template directory is created by typing its name in the template-directory field of the upload dialog; that creates the directory under the chart repository. For an OCI repository, an address that is only the Harbor host lets the upload dialog offer the Harbor projects (for example `library`) as directories, while an address that includes a project path prevents that selection.
+
+### Cause 4: the built-in public-charts repository is read-only for users
+
+The chart repository that the platform provides (`public-charts`) is read-only for users by design, so Catalog does not offer it for uploading templates. Not being able to select it in a project or in Add Template is expected, and the user's role does not change that, including `platform-admin-system`. The repository is still usable: charts are added to it with `violet push`, as for extension packages. Templates that users upload themselves in Catalog go to a managed repository, that is, a chart repository that a platform administrator creates and assigns to projects.
 
 ## Resolution
 
@@ -79,6 +84,20 @@ A template directory is created by typing its name in the template-directory fie
 
 A bare host address does not by itself list charts that were pushed straight to Harbor; see the related article for that case.
 
+### Cause 4
+
+Choose the path by where the chart has to go:
+
+1. To add a chart to the built-in `public-charts` repository, push the package with `violet`. Set `--platform-address` to the platform access address only:
+
+   ```bash
+   violet push <package>.tgz --platform-address "https://<acp-domain>" --platform-username "<platform_user>" --platform-password "<platform_password>"
+   ```
+
+   If the pushed chart or version is then not listed, see the related article.
+
+2. To let users upload templates from Catalog, a platform administrator creates a chart repository of type Chart or OCI Chart, assigns it to the projects, and the users follow the Cause 1 resolution with that repository.
+
 ## Diagnostic Steps
 
 ```bash
@@ -90,4 +109,5 @@ kubectl get chartrepo -n cpaas-system -o custom-columns=NAME:.metadata.name,TYPE
 | The attempted upload used `violet`, and the package is a plain chart `.tgz` | Cause 1 |
 | `captain-controller` log cannot connect to the Harbor VIP on port 80; `curl` to port 80 times out or is refused | Cause 2 |
 | No template directory to select, or an OCI repository whose `URL` includes a project path | Cause 3 |
+| The repository that cannot be selected in a project or in Add Template is the built-in `public-charts` | Cause 4 |
 | Upload succeeds but the chart or version is not listed | Related article above |
