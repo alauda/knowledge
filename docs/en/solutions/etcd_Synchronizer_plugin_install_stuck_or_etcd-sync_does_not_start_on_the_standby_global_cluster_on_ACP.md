@@ -24,6 +24,7 @@ The etcd Synchronizer cluster plugin of a primary/standby (disaster recovery) gl
 - `etcd-sync` fails to deploy while the historical primary cluster still runs an `etcd-mirror` Deployment.
 - The `ars` of the plugin on the standby times out calling the etcd sync API.
 - The plugin has to be removed or installed again with `kubectl`.
+- The standby global cluster is to be taken out of the disaster-recovery pair, for example before a platform upgrade when the standby will be relocated later, and it is not clear whether uninstalling the etcd Synchronizer is enough.
 
 Related articles: "etcd-sync check reports localMissedKeys or localSurplusKeys, or what a primary/standby global pair replicates on ACP" covers a running synchronizer; "etcd-sync Pod stuck in ContainerCreating with failed to sync secret cache on the standby global cluster on ACP" covers `invalid padding on input`.
 
@@ -50,6 +51,8 @@ The standby cluster is installed while the platform domain temporarily points at
 ### Cause 5: the plugin is installed and uninstalled through its ModuleInfo
 
 The etcd Synchronizer, like other cluster plugins, is represented by a ModuleInfo (`minfo`). Deleting that object uninstalls the plugin, and creating it again installs it.
+
+To take the standby global cluster out of the pair, uninstall the etcd Synchronizer first and then shut down the standby global cluster.
 
 ## Resolution
 
@@ -151,6 +154,16 @@ The etcd Synchronizer, like other cluster plugins, is represented by a ModuleInf
 
 3. To install it again, apply a ModuleInfo for `etcd-sync` taken from the saved object (remove `metadata.resourceVersion`, `metadata.uid`, and `status` first), not a hand-written manifest.
 
+4. To take the standby global cluster out of the pair, uninstall the plugin with step 2, then check on both global clusters that no sync Pod remains:
+
+   ```bash
+   kubectl get pods -A | grep -E 'etcd-sync|etcd-mirror'
+   ```
+
+   The sync program can run on the primary global cluster, so check both clusters, not only the standby. Then shut down the nodes of the standby global cluster.
+
+   > **Warning:** After the shutdown the platform has no standby global cluster to fail over to. Precondition: the platform domain resolves to the primary global cluster's VIP, the plugin is uninstalled, and no `etcd-sync` or `etcd-mirror` Pod remains. Rollback: power the standby nodes on again and install the plugin again with step 3.
+
 ## Diagnostic Steps
 
 ```bash
@@ -166,3 +179,4 @@ kubectl logs -n cpaas-system <etcd-sync-pod> --tail=200
 - Install fails and the historical primary still lists an `etcd-mirror` Deployment: Cause 3.
 - `ars` times out on the etcd sync API, and the platform domain resolved to the standby when the plugin was installed: Cause 4.
 - Removing or reinstalling the plugin from `kubectl`: Cause 5.
+- Taking the standby global cluster out of the pair: Cause 5, step 4.
