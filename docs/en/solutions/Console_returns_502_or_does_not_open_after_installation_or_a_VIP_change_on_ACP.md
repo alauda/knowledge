@@ -22,6 +22,7 @@ The console host does not answer, the browser receives HTTP 502 from ALB, or the
 - An ACP 4.4 installation stops before the port 8080 installation page, with an error that the Core Package and the plugin package versions do not match, although the Core Package and every copied package are 4.4.
 - An EIP is bound to the cluster, but the management page does not load through it.
 - A business cluster reports an `alive` error, and the console cannot operate it.
+- On a newly created cluster with Self-built VIP enabled, the `alive` Pod keeps restarting and its log ends with `panic: open /live/cfg/alive.yaml: permission denied`.
 - Web CLI drops a few seconds after it opens, and real-time log follow does the same.
 
 In the browser developer tools there is no HTTP response, a 502, or a long pending request: a reachability problem. An HTTP 500 with a JSON body from `apollo` is a different problem; see [Console returns HTTP 500 or a blank page because apollo or courier on the global cluster fails on ACP](Console_returns_HTTP_500_or_a_blank_page_because_apollo_or_courier_on_the_global_cluster_fails_on_ACP.md).
@@ -60,6 +61,18 @@ The business cluster's nodes are `Ready`, but `kubectl describe cls` shows that 
 ### Cause 5: an external stream proxy closes long-lived connections after 5 seconds
 
 Web CLI opens (status 101) and dies a few seconds later. The ALB rule `cpaas-system/web-cli` logs `/auth/v1/pod/shell` with a `request_time` of a few seconds, and `web-terminal` logs `EOF`. Bypassing the external nginx makes the session stable. On that nginx, the `stream` listener that forwards 6443 has `proxy_timeout 5s`, while 443 uses `3m`.
+
+### Cause 6: alive crash-loops because it cannot read alive.yaml
+
+`alive` is the keepalived static Pod in `kube-system` that a cluster created with Self-built VIP runs on its control-plane nodes. It mounts the host directory `/etc/kubernetes/alive` at `/live/cfg/`, and keepalived inside the container runs as the user `nonroot` (UID `697`). When `alive.yaml` and its directory on the host are owned by other users (for example `root` or a login user such as `centos`), the container cannot open the file. Its log shows:
+
+```text
+cat: can't open '/live/cfg/alive.yaml': Permission denied
+panic: open /live/cfg/alive.yaml: permission denied
+generate config fail 2
+```
+
+The container exits with code `2` and the Pod stays in `CrashLoopBackOff`. Widening only the permission bits (for example `664` on the file and `755` on the directory) does not fix it; changing the owner of the directory and its files to UID `697` does.
 
 ## Resolution
 
@@ -189,6 +202,36 @@ proxy_timeout 3m;
 
 Confirm that `/auth/v1/pod/shell` stays on 101 with a growing `request_time`, and that `web-terminal` no longer logs an immediate `EOF`.
 
+### Cause 6: alive crash-loops because it cannot read alive.yaml
+
+On each control-plane node whose `alive` Pod logs `permission denied` on `/live/cfg/alive.yaml`:
+
+1. Record the current ownership, so that it can be restored:
+
+   ```bash
+   ls -lnd /etc/kubernetes/alive
+   ls -ln /etc/kubernetes/alive/ | tee /root/alive-ownership.before.txt
+   ```
+
+2. Change the owner of the directory and of every file in it to UID and GID `697`:
+
+   > **Warning:** Apply this only when the `alive` log shows `permission denied` on `/live/cfg/alive.yaml`. The change affects only the `alive` configuration files. To roll back, set the owners recorded in step 1 again with `chown`.
+
+   ```bash
+   chown -R 697:697 /etc/kubernetes/alive
+   ```
+
+3. kubelet restarts the container on its next back-off. Watch the Pod leave `CrashLoopBackOff`:
+
+   ```bash
+   kubectl get pods -n kube-system -o wide | grep alive
+   kubectl logs -n kube-system <alive-pod> --tail=50
+   ```
+
+   The log no longer shows `permission denied`, and the Pod becomes `Running` and `1/1` ready.
+
+If the ownership changes back on its own later, check whether a host security agent or configuration management tool rewrites file owners under `/etc/kubernetes`.
+
 ## Diagnostic Steps
 
 ```bash
@@ -205,4 +248,5 @@ kubelet inactive, installation stuck on repository initialization              -
 EIP silent, vipmode is not arp                                                  -> Cause 3
 alive CrashLoopBackOff, alive.yaml names a NIC that does not exist             -> Cause 4
 Web CLI status 101 then EOF, only through the external nginx                   -> Cause 5
+alive CrashLoopBackOff, log shows permission denied on /live/cfg/alive.yaml   -> Cause 6
 ```

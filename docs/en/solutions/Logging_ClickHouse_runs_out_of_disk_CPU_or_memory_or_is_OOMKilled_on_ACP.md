@@ -19,6 +19,7 @@ ProductsVersion:
 The log store is ClickHouse, not Elasticsearch, and one of these happens:
 
 - A log query returns a memory error, or the console shows no logs.
+- A log query in the console returns HTTP `502` while the logging ClickHouse pods are crash-looping.
 - A node hits 100% disk, and Kube-OVN, backup and the log pods fail together.
 - ClickHouse pods restart with exit code `137`, or with `OOMKilled` in their events.
 - `/cpaas` on the logging ClickHouse nodes stays near 90%, disk or `/cpaas: Running out of free inodes` alerts repeat, and a one-off cleanup does not last.
@@ -59,6 +60,8 @@ Most of the stored volume comes from `cpaas-system` workloads. Their log level c
 ### Cause 5: Logging ClickHouse pods exit with code 137 and the plugin memory limit is too low
 
 All three logging ClickHouse pods restart repeatedly, with container exit code `137`. Raising the ClickHouse plugin memory limit stops the restarts. CPU and memory utilization can stay high afterwards.
+
+While the pods are being killed, a log query in the console can fail with HTTP `502` instead of a memory error. The pod events show `Reason: OOMKilled` and `Exit Code: 137`, and log queries work again once the plugin memory limit is raised.
 
 Exit code `137` means only that the container received SIGKILL. A kernel out-of-memory kill is normally reported as `Reason: OOMKilled`. With `Reason: Error`, the kubelet may have killed the container after failed liveness probes. If the events repeat `Liveness probe failed` on `:8123/ping` with `connection refused` for days, and `clickhouse-operator` in `ck-system` is in `CrashLoopBackOff`, the database is broken rather than short of memory. See [ClickHouse log queries fail after the log storage had been working: missing tables or broken parts on ACP](./ClickHouse_log_queries_fail_after_the_log_storage_had_been_working_missing_tables_or_broken_parts_on_ACP.md) (Cause 5). The same article covers tables that are still missing after the restarts stop (Cause 2).
 
