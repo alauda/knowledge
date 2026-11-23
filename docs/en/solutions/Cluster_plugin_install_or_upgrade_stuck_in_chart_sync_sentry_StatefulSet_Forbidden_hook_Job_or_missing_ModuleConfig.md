@@ -5,6 +5,7 @@ products:
   - Alauda Container Platform
 ProductsVersion:
   - "3.16"
+  - "4.0"
   - "4.1"
   - "4.2"
   - "4.3"
@@ -22,6 +23,8 @@ A cluster plugin page shows `Installing` (Chinese UI: `安装中`) or `Deploymen
 - `Installation failed：[1/1] chart ait/chart-base-central-v4.2.44-cn Upgrading` for Alauda Container Platform Central Base during platform deployment.
 - A business cluster ARS (for example `base`, before a cluster upgrade) stays `syncing` for a long time.
 - A plugin upgrade on a business cluster (for example Prometheus) fails, and the error looks like a missing certificate.
+- During a business cluster upgrade (for example from 3.18.2 to 4.0.11), the VictoriaMetrics and log components stay in processing for a long time, although `kubectl get ars` shows their AppReleases normal and already at the new version. The upgrade progress shows `CheckStatus` failed with `GetRenderDataError ... error calling imageExist ... dial tcp <address>:11443: connect: connection refused`, followed by `ChartDownloading`.
+- During a `global` cluster upgrade from 3.18 to 4.1, the monitoring plugin stays at `[2/2] chart ait/chart-kube-prometheus-<old-version> Upgrading`, and its events repeat `failed to upgrade chart for release "kube-prometheus": resource mapping not found for name: "kube-prometheus-exporter-node-ca" namespace: "cpaas-system" from "": no matches for kind "Certificate" in version "cert-manager.io/v1beta1" ensure CRDs are installed first`.
 
 `sentry` installs and upgrades plugin charts on each cluster and records the result on the AppRelease. `cluster-transformer` on `global` turns ModulePlugins into ModuleConfigs and reconciles ModuleInfo.
 
@@ -66,6 +69,27 @@ ERROR controllers/moduleinfo_controller.go:61 ModuleInfo Reconcile '<moduleinfo>
 ```
 
 The ModuleConfig of the old version (3.16) was deleted, and the chart version in the ModulePlugin `spec.mainChart` no longer matches any existing ModuleConfig, so ModuleInfo reconciliation fails. Setting that chart `version` to the version of the ModuleConfig that exists fixes it.
+
+### Cause 6: ModuleInfo CheckStatus GetRenderDataError because the registry address refuses connections on 11443
+
+The ModuleInfo of the business cluster's plugins (for example VictoriaMetrics and the log agent) stays `Upgrading`, and its `CheckStatus` condition is `Failed` with reason `GetRenderDataError`:
+
+```text
+GetRenderDataError: template: :34:16: executing "" at <imageExist "acp/chart-vela-core" "v3.18.1">: error calling imageExist: Get "https://<registry-domain>:11443/v2/acp/chart-vela-core/manifests/v3.18.1": Get "https://<registry-domain>:11443/auth/token?scope=repository%3Aacp%2Fchart-vela-core%3Apull&service=token-service": dial tcp <address>:11443: connect: connection refused
+```
+
+The `cluster-transformer` log on `global` repeats `get moduleconfig structure error`, `ProcessPlugin ... get render data auth-manager error`, and `ModuleInfo Reconcile ... error`, each ending in `dial tcp <address>:11443: connect: connection refused`.
+
+Rendering a plugin's configuration calls `imageExist`, which queries the platform image registry on port `11443` under the registry domain. Here the domain resolves to an address of the external load balancer in front of the `global` control-plane nodes, and that address does not forward `11443` to a working registry backend, so the connection is refused, while another address on the same path accepts it. Rendering fails, the ModuleInfo never converges, and the upgrade stays at `ChartDownloading`. The business cluster AppReleases being `Synced` / `Ready` at the new version does not show that the plugin upgrade has finished. The permanent fix is on the load balancer; pointing the domain at an address that accepts `11443` is a temporary workaround. A `cluster-transformer` that reports `get registry client is nil` instead is covered in "Plugin install or uninstall stuck, or Marketplace and OperatorHub empty: sentry OOMKilled or cluster-transformer errors".
+### Cause 7: an old plugin chart still uses cert-manager.io/v1beta1 after cert-manager was upgraded in the same platform upgrade
+
+During a `global` cluster upgrade from 3.18 to 4.1, the monitoring plugin AppRelease shows `Health` `Unknown`, `Validate` `True` with `[2/2] chart ait/chart-kube-prometheus-<old-version> downloaded`, and `Sync` `Unknown` with reason `Syncing` and `[2/2] chart ait/chart-kube-prometheus-<old-version> Upgrading`. The `prometheus-operator` chart in the same plugin upgrades successfully, while every retry of the `kube-prometheus` chart fails with `Warning ChartSynced` and:
+
+```text
+failed to upgrade chart for release "kube-prometheus": resource mapping not found for name: "kube-prometheus-exporter-node-ca" namespace: "cpaas-system" from "": no matches for kind "Certificate" in version "cert-manager.io/v1beta1" ensure CRDs are installed first
+```
+
+cert-manager has already been upgraded by the platform upgrade and no longer serves `cert-manager.io/v1beta1`, while the old `kube-prometheus` chart that is still being synchronized declares its `Certificate` in that version. The two are incompatible only while the upgrade is in progress. The certificate itself is not missing; the plugin recovers once the remaining components are upgraded to the target version.
 
 ## Resolution
 
@@ -152,6 +176,65 @@ kubectl edit mplugin <plugin-name>
 
 Set the `version` of the chart under `spec.mainChart` to the version of the existing ModuleConfig, save, and retry the upgrade.
 
+### Cause 6: ModuleInfo CheckStatus GetRenderDataError because the registry address refuses connections on 11443
+
+1. On `global`, confirm the signature:
+
+   ```bash
+   kubectl get minfo | grep <cluster-name>
+   kubectl describe minfo <minfo-name> | grep -A6 CheckStatus
+   kubectl -n cpaas-system logs deploy/cluster-transformer --tail=500 | grep -E 'imageExist|11443'
+   ```
+
+2. Find which address refuses `11443`. On a `global` control-plane node and on each control-plane node of the business cluster:
+
+   ```bash
+   getent hosts <registry-domain>
+   nc -zv -w 3 <registry-domain> 11443
+   nc -zv -w 3 <load-balancer-address> 11443
+   ```
+
+   Test every address the load balancer offers for the registry. `Connection refused` or a timeout on the address the domain resolves to, while another address answers `succeeded`, is this cause.
+
+3. Permanent fix: have the owner of the load balancer correct its forwarding and health checks so that `11443` on the address the registry domain resolves to reaches the registry on the `global` control-plane nodes, and a backend that does not answer on `11443` is taken out of the pool. Repeat step 2 until `nc -zv <registry-domain> 11443` succeeds from every node, then continue with step 5.
+
+4. Temporary workaround, only if the upgrade cannot wait for the load balancer fix: on the three control-plane nodes of the business cluster, map `<registry-domain>` in `/etc/hosts` to the address that answered in step 2, and add the same mapping to CoreDNS as a **Host Alias**, as described in "Platform console does not open because the cluster VIP domain name cannot be resolved inside the cluster on ACP".
+
+   > **Warning:** This pins the registry domain to one address and bypasses the load balancer, so registry access loses its high availability while the entry exists. Precondition: only when step 2 shows the resolved address refusing `11443` and the chosen address accepting it. Rollback: once step 3 is done, remove the `/etc/hosts` lines and the Host Alias entry, and check that `getent hosts <registry-domain>` returns the load balancer address again. Do not leave the mapping in place permanently.
+
+5. Restart `cluster-transformer` on `global` so that the plugin rendering is retried.
+
+   > **Warning:** Restarting `cluster-transformer` pauses plugin processing on `global` until the new Pod is Ready. Precondition: only after `11443` on the registry domain is reachable (step 3 or step 4). Rollback: none needed; the Deployment recreates the Pod.
+
+   ```bash
+   kubectl -n cpaas-system rollout restart deploy/cluster-transformer
+   kubectl -n cpaas-system rollout status deploy/cluster-transformer
+   ```
+
+6. Trigger the business cluster AppRelease sync again and continue the cluster upgrade. The `CheckStatus` failure clears and `ChartDownloading` proceeds:
+
+   ```bash
+   kubectl get minfo | grep <cluster-name>
+### Cause 7: an old plugin chart still uses cert-manager.io/v1beta1 after cert-manager was upgraded in the same platform upgrade
+
+1. Confirm the signature on the AppRelease of the plugin and the versions cert-manager serves:
+
+   ```bash
+   kubectl get ars -A | grep -i prometheus
+   kubectl -n cpaas-system describe ars <release> | grep -A3 ChartSynced
+   kubectl get crd certificates.cert-manager.io -o jsonpath='{.spec.versions[*].name}{"\n"}'
+   ```
+
+   The event repeats `no matches for kind "Certificate" in version "cert-manager.io/v1beta1"`, and the CRD does not list `v1beta1`.
+
+2. Do not edit the chart, the AppRelease or the cert-manager CRD. Continue the platform upgrade from the UI so the remaining components, including the monitoring plugin, are upgraded to the target version.
+
+3. After all components have finished upgrading, the monitoring plugin leaves `Upgrading` and its `Health` returns to normal:
+
+   ```bash
+   kubectl get ars -A | grep -i prometheus
+   ```
+
 ## Diagnostic Steps
 
 ```bash
@@ -167,6 +250,8 @@ kubectl get broadcastjob -A
 - `chart ... Upgrading` with `Watching for changes to Job remove-keep-annotations` and `Jobs active: 0` in the `sentry` log: Cause 3.
 - An ARS in `syncing` with an incomplete BroadcastJob (`update-containerd-config`, or `upgrade-sysctl-config` with an `Evicted` Pod): Cause 4.
 - `ModuleInfo Reconcile ... ModuleConfig.cluster.alauda.io "<name>" not found` from `cluster-transformer` during a plugin upgrade: Cause 5.
+- ModuleInfo `CheckStatus` `GetRenderDataError` with `imageExist ... dial tcp <address>:11443: connect: connection refused`, while the business cluster AppReleases are already `Synced` at the new version: Cause 6.
+- `no matches for kind "Certificate" in version "cert-manager.io/v1beta1"` for an old chart version while a platform upgrade is still in progress: Cause 7.
 
 For a release that reports `release: not found`, check whether Helm still has the release record before acting; a missing revision Secret matches that warning, and the hook Job lines decide Cause 3:
 
