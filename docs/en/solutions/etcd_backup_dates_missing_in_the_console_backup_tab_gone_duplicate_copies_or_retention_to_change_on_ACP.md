@@ -19,6 +19,7 @@ ProductsVersion:
 - Every day a new backup is written to `/cpaas-backup`, and it is not clear how long snapshots are kept or how to shorten the retention. A directory `backup_<digits>` sits next to `cpaas-backup` on `/`.
 - The backup retention on a standby global cluster has to change without switching the platform domain to it.
 - Each etcd backup run writes two copies.
+- The backup schedule was changed in the console to the 1st of every month (`0 0 1 * *`), and a new `snapshot-etcd-*` backup still appears in the backup list every day.
 
 Related articles: "No default etcd backup on ACP: Cluster Enhancer not installed or etcd-backup-default not created"; "Scheduled etcd backups stop after an upgrade because the etcd-backup-default AdvancedCronJob stops triggering on ACP".
 
@@ -45,6 +46,10 @@ When the platform domain is not switched to the standby global cluster, its cons
 ### Cause 5: on 4.2.4 the etcd-backup-upgrade-k8s bcj writes a second copy
 
 Each run produces two copies because a `bcj` named `etcd-backup-upgrade-k8s` sits beside the regular backup configuration and fires too. Removing that bcj's annotations, labels, and owner references stops the second copy. Why both objects fire is not established, so treat this as a workaround.
+
+### Cause 6: the schedule change applies to the AdvancedCronJob, and a same-named CronJob keeps running daily
+
+The schedule set in the console is written to the AdvancedCronJob (`acj`) `etcd-backup-default` in `cpaas-system`, which then shows `SCHEDULE 0 0 1 * *` and a last schedule time on the 1st of the month. The same namespace can also hold a CronJob with the same name, `etcd-backup-default`, which still has `SCHEDULE 0 0 * * *`, is not suspended, and was last scheduled only hours ago. That CronJob is not changed by the console edit, so it keeps writing a backup every day.
 
 ## Resolution
 
@@ -155,6 +160,29 @@ Check the path printed on the configuration object as well. If the dated `snapsh
 
    If `ownerReferences` is already absent, skip the patch. The next backup run should write one copy.
 
+### Cause 6: the schedule change applies to the AdvancedCronJob, and a same-named CronJob keeps running daily
+
+1. Compare the two objects:
+
+   ```bash
+   kubectl -n cpaas-system get advancedcronjob etcd-backup-default
+   kubectl -n cpaas-system get cronjob etcd-backup-default
+   ```
+
+   Expected for this cause: the AdvancedCronJob shows the schedule set in the console, and the CronJob shows `0 0 * * *` with `SUSPEND False`.
+
+2. Save the CronJob, then suspend it so that only the AdvancedCronJob schedules backups. Suspending is reversible and keeps the object.
+
+   > **Warning:** After this, the CronJob writes no more backups, so backups follow only the AdvancedCronJob schedule. Precondition: only when step 1 shows the AdvancedCronJob with the intended schedule, not paused, and the CronJob still on the daily schedule; if the AdvancedCronJob has not created a BroadcastJob for a long time, fix that first (see the related article on scheduled backups that stop). Rollback: `kubectl -n cpaas-system patch cronjob etcd-backup-default -p '{"spec":{"suspend":false}}'`.
+
+   ```bash
+   kubectl -n cpaas-system get cronjob etcd-backup-default -o yaml > /tmp/etcd-backup-default-cronjob.yaml
+   kubectl -n cpaas-system patch cronjob etcd-backup-default -p '{"spec":{"suspend":true}}'
+   kubectl -n cpaas-system get cronjob etcd-backup-default
+   ```
+
+   The CronJob now shows `SUSPEND True`. Daily backups written before the change stay in the list until retention removes them; no new daily backup should appear.
+
 ## Diagnostic Steps
 
 ```bash
@@ -169,4 +197,5 @@ kubectl get bcj -A | grep etcd-backup
 - A retention change, or `backup_<digits>` next to `cpaas-backup`: Cause 3. Expected: `spec.localStorage.ttl` in the YAML, and `etcd` and `kubernetes` subdirectories in `backup_<digits>`.
 - Retention on a standby global cluster without a domain switch: Cause 4.
 - Two copies per run and `etcd-backup-upgrade-k8s` in the `bcj` list: Cause 5.
+- Daily backups after a change to a monthly schedule, with `kubectl -n cpaas-system get cronjob etcd-backup-default` showing `0 0 * * *` and `SUSPEND False` while the AdvancedCronJob shows the new schedule: Cause 6.
 - No `EtcdBackupConfiguration` at all: see the related article on the missing default backup.
