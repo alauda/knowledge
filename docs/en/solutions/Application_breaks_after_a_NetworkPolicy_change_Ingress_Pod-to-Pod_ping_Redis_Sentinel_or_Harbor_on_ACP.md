@@ -24,6 +24,7 @@ An application that worked, or a new one, fails, and a network policy is involve
 
   Events show `FailedPreStopHook`, `Back-off restarting failed container redis-exporter` and `Startup probe failed: dial tcp ...: connect: connection refused`.
 - Harbor is inaccessible, and the `harbor-nginx` Pod stays `Running` with `0/1` Ready.
+- An application cannot connect to Redis (or another Service) by its Service name, and its log shows that the Service name cannot be resolved. Pods in other namespaces resolve Service names normally; only the application's namespace fails.
 
 In each case a policy was the cause, and correcting or removing it restored service.
 
@@ -44,6 +45,10 @@ At startup the Redis and Sentinel containers read their ACL ConfigMap, password 
 ### Cause 4: harbor-nginx is 0/1 Ready after the cluster network policies were modified
 
 The cluster network policies were changed just before Harbor stopped serving, and restoring the previous policy configuration brought `harbor-nginx` back to Ready.
+
+### Cause 5: NetworkPolicies in one namespace block its Pods' DNS queries
+
+Several `NetworkPolicy` objects in the application namespace select the application Pods, with `Egress`, `Ingress`, or both in `policyTypes`. Together they block the Pods' traffic, including their DNS queries to the cluster DNS Service, so the Redis Service name cannot be resolved and the connection fails before it reaches Redis. Pods in other namespaces are not selected by these policies, which is why resolution works there. Deleting the policies in the namespace restored name resolution and the Redis connection.
 
 ## Resolution
 
@@ -123,6 +128,25 @@ kubectl apply -f <policies-before-the-change>.yaml
 kubectl get pod -A | grep harbor-nginx
 ```
 
+### Cause 5: NetworkPolicies in one namespace block its Pods' DNS queries
+
+Only when Service names fail to resolve from Pods of this namespace and resolve from Pods of other namespaces. List the policies in the namespace and the labels of the failing Pod, and note which policies select it:
+
+```bash
+kubectl -n <namespace> get networkpolicy
+kubectl -n <namespace> get networkpolicy -o yaml
+kubectl -n <namespace> get pod <app-pod> --show-labels
+```
+
+> **Warning:** Deleting a policy removes the isolation it gave to every Pod it selects. Get agreement from the namespace owner, and delete only the policies that select the failing Pods. Roll back with `kubectl apply -f /tmp/all-netpol.before.yaml`.
+
+```bash
+kubectl -n <namespace> delete networkpolicy <name>
+kubectl -n <namespace> exec <app-pod> -- nslookup <redis-service>
+```
+
+The name must resolve, and the application must connect to Redis again. If the namespace needs isolation, re-create it afterwards with policies that also allow egress to the cluster DNS Pods (namespace `kube-system`, label `k8s-app: kube-dns`) on UDP and TCP port `53`, and to the Redis Pods on the Redis port, and repeat the test after each policy.
+
 ## Diagnostic Steps
 
 1. List every policy that can select the failing Pod and its peer, cluster-scoped ones included:
@@ -150,5 +174,6 @@ kubectl get pod -A | grep harbor-nginx
 - Same-namespace Pods cannot ping and a policy has `Egress`: Cause 2.
 - Redis Sentinel Pods crash-loop with API server calls on `443` timing out: Cause 3.
 - `harbor-nginx` `0/1` right after cluster policy changes: Cause 4.
+- Service names fail to resolve only from Pods of one namespace, and policies in that namespace select those Pods: Cause 5.
 
 If LoadBalancer VIPs (not application Pods) fail after isolation between projects is enabled, see "LoadBalancer VIP unreachable after project isolation or with a MetalLB address outside the node segment on ACP".

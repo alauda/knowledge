@@ -20,6 +20,8 @@ The platform inspection report marks a node, the log pipeline, a certificate, or
 - `dex.tls` is reported expired, or another certificate has fewer than 30 days left or is named as `packageserver-service-cert` or `redis-operator-service-cert`, and a direct read of the Secret does not match.
 - Inserting `audits` data into Elasticsearch is reported slow on a cluster that does not run `lanaya`.
 - After a primary/standby switchover of the global cluster, both the monitoring pipeline row and the log pipeline row are abnormal (`监控组件(global/alert)健康状态不正常` and `监控组件(global/monitor)健康状态不正常`, monitoring component health abnormal), and the platform health page shows `平台监控功能故障，可能会影响集群 (global) 的功能健康检查结果的准确性，请尽快修复。` (platform monitoring is faulty, which may affect the accuracy of the health check results of cluster global), while the AppReleases and pods are all normal.
+- The maximum time difference between the nodes of a cluster is above the inspection threshold (for example 129 seconds against a threshold of 40 seconds), and at the same time nodes of that cluster have not sent `audit` data for 15 minutes.
+- Several consecutive `etcd-backup-default` Job Pods in `cpaas-system` are in `Error`, and the report asks whether etcd has been backed up.
 
 Monitoring rows caused by query timeouts or slow scrapes are in [Inspection reports the monitoring component abnormal or a slow collection time while monitoring works on ACP](Inspection_reports_the_monitoring_component_abnormal_or_a_slow_collection_time_while_monitoring_works_on_ACP.md).
 
@@ -48,6 +50,14 @@ The row says a certificate expires within 30 days, or names `packageserver-servi
 ### Cause 6: warlock was not restarted after a primary/standby switchover
 
 The platform health page lists `vmselect-cluster` as `故障` (faulty) with 3/3 replicas and a reason such as `Service health metric is false (Error: health metric with zero value: cpaas_module_health{container="warlock", ... module="monitor", namespace="cpaas-system", ... service="warlock", ...} => 0 ...)`, while `courier` and `courier-api` are healthy. The `cpaas_module_health` value exported by `warlock` is stuck at 0 because `warlock` was not restarted after the switchover. In the switchover procedure this restart follows the restart of VictoriaMetrics and `cluster-transformer` on both global clusters, and it applies to every business cluster that sends monitoring data to the global VictoriaMetrics.
+
+### Cause 7: one node's clock is out of sync, and audit data stops
+
+One node, for example a control-plane node of `global`, has a system time that differs from the other nodes, so the inspection reports a node time difference above its threshold. In the same period the report lists nodes of that cluster that have not sent `audit` data for 15 minutes; these can include nodes other than the one whose clock is off. Unlike Cause 2, the gap is real and does not clear by itself: after the time of the drifted node was corrected, the time difference row cleared and audit data was reported again.
+
+### Cause 8: etcd-backup-default Job Pods are in Error while every daily snapshot exists
+
+Some runs of the scheduled etcd backup leave a Pod in `Error`. A new Pod is then started for the same run and succeeds, and the backup directory holds a snapshot file for every day, including the days of the `Error` Pods. The `Error` Pods do not mean a missing backup, and they can be ignored as long as every day has a snapshot. Why the first attempt of those runs failed is not established.
 
 ## Resolution
 
@@ -115,6 +125,56 @@ kubectl -n cpaas-system get pods -l service_name=warlock
 
 If the earlier switchover steps were skipped, first run `kubectl delete po -n cpaas-system -l 'service_name in (alertmanager,vmselect,vminsert)'` and `kubectl delete po -n cpaas-system -l service_name=cluster-transformer` on both global clusters. Re-run the inspection, and make the `warlock` restart part of the switchover procedure.
 
+### Cause 7: one node's clock is out of sync, and audit data stops
+
+1. Compare the clocks of the nodes in the cluster and find the one that differs. Run on each node:
+
+   ```bash
+   date -u '+%Y-%m-%dT%H:%M:%S'
+   timedatectl
+   chronyc tracking
+   chronyc sources -v
+   ```
+
+   All nodes should show the same time within a second or two, `System clock synchronized: yes`, and the same time source marked `*` in `chronyc sources`. The node whose time differs, or that has no reachable source, is the one to fix.
+
+2. Point that node at the same time source as the other nodes in its chrony configuration (`/etc/chrony.conf` or `/etc/chrony/chrony.conf`, depending on the operating system), restart `chronyd`, and correct its clock.
+
+   > **Warning:** Stepping the clock of a node changes the time seen by everything on it, including etcd, kubelet, certificate validity checks, and log timestamps. Precondition: only on the node whose time differs from the others, after step 1 shows the other nodes agree; correct one node at a time. Save the chrony configuration first (`cp /etc/chrony.conf /etc/chrony.conf.bak`); rollback of the configuration is restoring that file and restarting `chronyd`. A stepped clock is not rolled back.
+
+   ```bash
+   sudo systemctl restart chronyd
+   sudo chronyc makestep
+   chronyc tracking
+   ```
+
+3. Re-run the inspection. The node time difference row must be below the threshold, and the nodes listed for missing `audit` data must report it again. If audit data is still missing after the clocks agree, continue with Cause 2 and the pipeline check in Diagnostic Steps.
+
+### Cause 8: etcd-backup-default Job Pods are in Error while every daily snapshot exists
+
+No object has to change when every day has a snapshot. Confirm it before closing the row:
+
+1. Find the backup directory and schedule:
+
+   ```bash
+   kubectl get etcdbackupconfiguration -A -o yaml | grep -E -A3 'localStorage|schedule'
+   ```
+
+2. On each control-plane node, list the snapshots in that directory and check that every day, including the days of the `Error` Pods, has a file of a size similar to the others:
+
+   ```bash
+   ls -lh <backup-path>/ | grep snapshot-etcd
+   ```
+
+3. Check that each `Error` Pod was followed by a Pod of the same run that completed:
+
+   ```bash
+   kubectl -n cpaas-system get jobs,pods | grep etcd-backup-default
+   kubectl -n cpaas-system logs <error-pod> --tail=50
+   ```
+
+If a day has no snapshot, the backup really failed on that day; read the log of the failed Pod and see "Scheduled etcd backups stop after an upgrade because the etcd-backup-default AdvancedCronJob stops triggering on ACP" and "No default etcd backup on ACP: Cluster Enhancer not installed or etcd-backup-default not created".
+
 ## Diagnostic Steps
 
 1. Inode row: compare mounts before editing anything. `/boot/efi` at 0 with `/` healthy is Cause 1. To list every mount that reports no inodes at all: `df -i -T | awk 'NR==1 || $3==0'`. `/` or `/var` at 0 is a real exhaustion, not this article.
@@ -134,3 +194,5 @@ If the earlier switchover steps were skipped, first run `kubectl delete po -n cp
    Valid `dex.tls` dates after a VM restart is Cause 3. For a key named `ca.crt`, decode `.data['ca.crt']` the same way. A long lifetime against a "less than 30 days" row is Cause 5. A date that has passed is a real expiry.
 4. Audits latency: `kubectl get pods -A | grep lanaya` returning nothing is Cause 4.
 5. Both pipeline rows abnormal right after a switchover, `kubectl get ars -A` and the pods healthy, and the health page reason `health metric with zero value: cpaas_module_health{container="warlock", ...} => 0`, is Cause 6.
+6. A node time difference row together with missing `audit` data on nodes of the same cluster, and one node whose `date` or `chronyc tracking` differs from the others, is Cause 7. Fix the clock before treating the audit row as Cause 2.
+7. `etcd-backup-default` Pods in `Error` while `ls <backup-path>` shows a `snapshot-etcd-*` file for every day is Cause 8. A missing day is a real backup failure.
