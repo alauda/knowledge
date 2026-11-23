@@ -21,6 +21,7 @@ The platform is slow and data on the pages takes more than a minute to appear, o
 - Every page is slow, with occasional no-permission errors and 502.
 - The left navigation menu takes a long time to load.
 - In the browser developer tools the `envs` API or other calls that go through `erebus` time out.
+- Pages take several seconds to refresh while all platform components are healthy and node load is low, and `ping` from the user's machine to the platform access address loses packets.
 
 `erebus` is the console backend in `cpaas-system` on the `global` cluster that proxies calls toward a target cluster, so a slow path through it makes many pages slow at once.
 
@@ -53,6 +54,10 @@ The left navigation menu loads very slowly. A cluster that was decommissioned is
 ### Cause 6: marketplace-apiserver is killed before its cache finishes loading
 
 OperatorHub, the cluster plugin page, and Tekton and other product pages fail at the same time, and `marketplace-apiserver` keeps restarting. On a cluster with a large number of CRDs or APIServices, `marketplace-apiserver` does not finish loading its cache before the liveness probe fails, so the Pod is restarted before it ever becomes healthy. Raising `livenessProbe.initialDelaySeconds` to `180` restores the service.
+
+### Cause 7: the platform access VIP loses packets because two keepalived groups use the same virtual_router_id
+
+Pages take seconds to refresh for every user, no platform component is abnormal, and node CPU and memory are low. A `ping` from the user's machine to the platform access address loses packets (for example 2 of 10). The address is a VIP held by keepalived (VRRP). VRRP identifies a virtual router on a layer-2 segment by its `virtual_router_id`; when another keepalived group on the same segment, for example the one of another cluster, uses the same `virtual_router_id`, the two groups receive each other's advertisements and interfere, and traffic to the VIP is intermittently lost. After the conflicting `virtual_router_id` was changed so that each group has its own, the pages loaded noticeably faster.
 
 ## Resolution
 
@@ -163,6 +168,28 @@ If the platform VIP does not answer from the node that runs `erebus`, the proble
 
 3. Once the Pod stays `Running` without liveness restarts, open OperatorHub, the cluster plugin page, and a Tekton page again.
 
+### Cause 7: the platform access VIP loses packets because two keepalived groups use the same virtual_router_id
+
+1. From the user's machine, check for packet loss to the platform access address:
+
+   ```bash
+   ping -c 50 <platform-address>      # on Windows: ping -n 50 <platform-address>
+   ```
+
+2. On a node that holds or can hold the VIP, capture VRRP and ARP traffic:
+
+   ```bash
+   tcpdump -nn -v -i <interface> 'vrrp or arp'
+   ```
+
+   VRRP advertisements show `vrid <n>` and the source address of the sender. Advertisements with the same `vrid` as the platform VIP group but from hosts that are not members of that group, or carrying a different virtual address, confirm the conflict.
+
+3. Give each keepalived group on the segment its own `virtual_router_id`. Change it in the keepalived configuration of one of the two groups, on every member of that group, and reload keepalived there.
+
+   > **Warning:** Reloading keepalived with a new `virtual_router_id` makes that group elect its master again; its VIP can move or drop for a few seconds, and open connections through it break. Do this only when the capture shows another group advertising the same `vrid` on the segment, and in a maintenance window. To roll back, write the previous `virtual_router_id` back on every member and reload again.
+
+4. Repeat steps 1 and 2: the loss stops, and only the members of each group advertise its `vrid`. Reload the console pages and compare the load time.
+
 ## Diagnostic Steps
 
 1. In the browser **Network** panel, note whether the failing call is the `envs` API or another call proxied by `erebus`, and whether it times out or returns 500. Time the same call from inside the platform network (Cause 1); if only the user's side is slow, stop there.
@@ -184,6 +211,7 @@ If the platform VIP does not answer from the node that runs `erebus`, the proble
    all pages slow, 502 from erebus, retransmissions through the load balancer on 6443 -> Cause 4
    left menu slow, a decommissioned cluster still listed                           -> Cause 5
    OperatorHub, cluster plugins and Tekton fail together, marketplace-apiserver liveness restarts -> Cause 6
+   all pages slow, components healthy, ping to the platform VIP loses packets, duplicate VRRP vrid -> Cause 7
    ```
 
 4. If the problem started right after a change on the hosts (DNS, NetworkManager, CNI, kernel parameters), see [Console returns 500 or data loading errors after a host network change on ACP](Console_returns_500_or_data_loading_errors_after_a_host_network_change_on_ACP.md).

@@ -28,6 +28,11 @@ Typical reports:
   ```
 
 - After a GPU node was rebooted, many Pods on it cannot start, and the containerd log shows the `loopback` CNI plugin crashing.
+- After a platform upgrade updated the containerd configuration and restarted it, containerd does not start again. Its log reports, while restoring CRI state, that a container name is reserved for another container ID:
+
+  ```text
+  failed to reserve container name "<container-name>": name "<container-name>" is reserved for "<container-id>"
+  ```
 
 The kubelet is running and reports to the API server, but it reports the node as not ready because the container runtime is missing or has not loaded the CNI configuration. Memory, disk, and PID pressure conditions are normal, and the other nodes of the cluster are `Ready`.
 
@@ -51,6 +56,10 @@ A Pod network is set up by running every plugin in the CNI chain, so one damaged
 - Pods cannot start after a reboot of a (GPU) node, and the kubelet and containerd logs show the `loopback` plugin binary crashing during Pod network setup. The `md5sum` of `/opt/cni/bin/loopback` differs from every healthy node.
 
 How the binaries were damaged is not known: around an upgrade for `portmap`, around a reboot for `loopback`.
+
+### Cause 4: containerd cannot restore CRI state because a leftover container still holds a container name
+
+When containerd starts, its CRI plugin reloads every container it knows about and reserves each container name for its container ID. If a container object left behind by an abnormal interruption (for example containerd or the node being stopped while the container was being created or replaced) carries the same name as another container, the reservation fails with `failed to reserve container name ... is reserved for "<container-id>"`. The CRI plugin then fails to start, and with it the containerd service, so the kubelet has no runtime and the node is `NotReady`. A restart of containerd, for example after an upgrade changes its configuration, is when this surfaces. Removing the leftover container object lets the CRI plugin restore its state.
 
 ## Resolution
 
@@ -96,6 +105,69 @@ kubectl get node <node-name>
 
 Use the same steps for `loopback` or any other binary that differs. Compare all binaries at once, because more than one can be damaged.
 
+### Cause 4: containerd cannot restore CRI state because a leftover container still holds a container name
+
+Do not delete the containerd data directory (`/var/lib/containerd`) to get past this error; only the leftover container object has to go.
+
+1. Read the name and the container ID from the containerd log:
+
+   ```bash
+   journalctl -u containerd -b --no-pager | grep -E 'failed to reserve container name|is reserved for' | tail -n 5
+   ```
+
+2. Stop the kubelet and containerd, so that no new containers are created while you work.
+
+   > **Warning:** Impact: the node stops managing Pods until both services are started again in step 6; running containers keep running in their shims. Precondition: only when containerd fails to start with the `failed to reserve container name ... is reserved for` error. Rollback: `systemctl start containerd kubelet`.
+
+   ```bash
+   systemctl stop kubelet
+   systemctl stop containerd
+   ```
+
+3. Back up the containerd configuration and temporarily disable the CRI plugin, so that the containerd service can start without restoring CRI state. In `/etc/containerd/config.toml` (`version = 2`), add the CRI plugin to `disabled_plugins` at the top level (extend the list if the key already exists):
+
+   ```bash
+   cp -a /etc/containerd/config.toml /etc/containerd/config.toml.bak
+   vi /etc/containerd/config.toml    # disabled_plugins = ["io.containerd.grpc.v1.cri"]
+   systemctl start containerd
+   systemctl status containerd --no-pager | head -n 5
+   ```
+
+4. Find the leftover container with `ctr` and confirm it is the one holding the name. The ID after `is reserved for` is the historical container; check its labels and creation time, and that no other container with the same name is the one the Pod currently uses:
+
+   ```bash
+   ctr -n k8s.io containers ls | grep <container-id>
+   ctr -n k8s.io containers info <container-id> | grep -E '"io.kubernetes.(pod.name|pod.namespace|container.name)"|CreatedAt'
+   ctr -n k8s.io tasks ls | grep <container-id>
+   ```
+
+5. Delete the leftover container object.
+
+   > **Warning:** Impact: removes that container record from containerd; it cannot be restored. If it belonged to a Pod that still exists, the kubelet creates a new container for it after the node is back. Precondition: only for the container ID named in the `is reserved for` error, after step 4 shows it is a leftover. Rollback: none for the record; the containerd configuration is restored in step 6.
+
+   ```bash
+   # only if step 4 listed a task for it
+   ctr -n k8s.io tasks kill -s SIGKILL <container-id>
+   ctr -n k8s.io tasks delete <container-id>
+   # then the container object
+   ctr -n k8s.io containers rm <container-id>
+   ```
+
+6. Restore the original configuration, which enables the CRI plugin again, and start the services:
+
+   ```bash
+   systemctl stop containerd
+   cp -a /etc/containerd/config.toml.bak /etc/containerd/config.toml
+   systemctl start containerd
+   systemctl status containerd --no-pager | head -n 5
+   journalctl -u containerd --since "-2min" --no-pager | grep -E 'failed to reserve container name|is reserved for'
+   systemctl start kubelet
+   crictl ps | head
+   kubectl get node <node-name>
+   ```
+
+   containerd stays `active (running)`, the `journalctl` check prints nothing, `crictl ps` lists containers, and the node returns to `Ready`. If the error now names another container, repeat steps 2 to 6 for it.
+
 ## Diagnostic Steps
 
 1. Read the node condition and the runtime state:
@@ -107,7 +179,7 @@ Use the same steps for `loopback` or any other binary that differs. Compare all 
    journalctl -u kubelet --since "-30min" --no-pager | grep -iE 'NetworkPluginNotReady|cni|runtime' | tail -n 20
    ```
 
-   `containerd` not active: Cause 1. `cni plugin not initialized` with containerd active: Cause 2. `cni config uninitialized` with a healthy Calico, or a plugin binary crashing: Cause 3.
+   `containerd` not active: Cause 1; if it also fails to start again with `failed to reserve container name ... is reserved for` in `journalctl -u containerd`, Cause 4. `cni plugin not initialized` with containerd active: Cause 2. `cni config uninitialized` with a healthy Calico, or a plugin binary crashing: Cause 3.
 
 2. Check the kube-ovn CNI Pod on the node:
 
