@@ -26,8 +26,9 @@ Related articles: [Pods fail on one Kube-OVN node after Docker or a second runti
 - A node (for example a GPU node) was removed from the cluster, its hostname was changed, and after it rejoined, the component Pods on it are abnormal.
 - A newly added node stays abnormal because its OVN components do not run: `kube-ovn-cni` fails its probes with `dial tcp <node-ip>:10665: connect: connection refused`, and its log ends at `finish adding chassis annotation`.
 - In a newly created cluster, the network plugin never becomes ready on some of the nodes, those nodes cannot ping the gateway of the join subnet, and their `ovn-controller` log repeats `tcp:<ip>:6642: connection attempt timed out` for every control-plane node, although `ping` from the node to the control-plane nodes works.
+- On a node that has been in the cluster for a long time, `kube-ovn-cni` is in `CrashLoopBackOff`, its probes on port `10665` fail with `connection refused`, the `cni-server` container is restarted with `Back-off restarting failed container cni-server`, and its previous log ends at `finish adding chassis annotation` followed by `wait ovn0 gw ready`. Workloads on the node fail.
 
-Each cause below is a property of the host: its interface names, its clock, its identity in the OVN database, or its network path to the OVN databases.
+Causes 1 to 5 are host properties: interface names, clock, identity in the OVN database, or the network path to the OVN databases. Cause 6 has none identified.
 
 ## Root Cause
 
@@ -72,6 +73,10 @@ The OVN northbound and southbound databases (`ovsdb-server` in the `ovn-central`
 The `kube-ovn-cni` log looks healthy up to its last line: it connects to the API server and ends at `finish adding chassis annotation`, without an error that names the databases. The kubelet probes on port `10665` fail with `connection refused`. From the new node, a TCP test to `6641` and `6642` on the `ovn-central` nodes times out, while the same test from a working node connects.
 
 The same block affects the nodes of a newly created cluster: only the nodes whose path to the `ovn-central` nodes drops TCP `6642` fail to get the network plugin ready, and they cannot ping the join subnet gateway. The `ovn-controller` log on such a node names the failure directly: `tcp:<ovn-central-node-ip>:6642: connection attempt timed out`, then `waiting 2 seconds before reconnect`, `waiting 4 seconds before reconnect`, and finally `continuing to reconnect in the background but suppressing further logging`. ICMP is not filtered by the same rule, so a successful `ping` to the control-plane nodes does not show that `6642` is open; only a TCP test does.
+
+### Cause 6: kube-ovn-cni on an existing node stops at wait ovn0 gw ready
+
+The `wait ovn0 gw ready` line means `kube-ovn-cni` is waiting for the node's `ovn0` interface to reach its gateway in the join subnet, and its probe port does not answer meanwhile. On a node that has been in the cluster for a long time (Kube-OVN `v1.11.12`, `ovs-ovn` up for about two years), `cni-server` restarts in a loop with its log ending at `wait ovn0 gw ready` while `ovs-ovn` stays `Running`. No underlying cause was identified. Flushing the OpenFlow flows of the integration bridge `br-int` inside the `ovs-ovn` Pod of that node and then restarting the OVN Pods restored the node network.
 
 ## Resolution
 
@@ -194,6 +199,38 @@ kubectl ko sbctl --columns=name,hostname list chassis | grep -A1 <new-hostname>
    kubectl -n kube-system delete pod -l app=kube-ovn-cni --field-selector spec.nodeName=<node-name>
    ```
 
+### Cause 6: kube-ovn-cni on an existing node stops at wait ovn0 gw ready
+
+1. Confirm the signature and rule out Causes 2 to 5 first: the node was not renamed, re-added or moved, its clock matches the other nodes, and TCP `6641` and `6642` to the `ovn-central` nodes connect (Cause 5, step 1). If `journalctl -k` shows `neighbor table overflow`, see [Node NotReady with neighbor table overflow](Node_NotReady_with_neighbor_table_overflow_because_gc_thresh_is_too_low_for_the_Pods_on_a_Kube-OVN_node_on_ACP.md) instead.
+
+   ```bash
+   kubectl -n kube-system get pod -o wide | grep -E 'kube-ovn-cni|ovs-ovn' | grep <node-name>
+   kubectl -n kube-system describe pod <kube-ovn-cni-pod-on-this-node> | tail -20
+   kubectl -n kube-system logs <kube-ovn-cni-pod-on-this-node> -c cni-server --previous --tail=50
+   ```
+
+   Expected for this cause: probe failures on `10665` with `connection refused`, and a previous log whose last lines are `finish adding chassis annotation` and `wait ovn0 gw ready`.
+
+2. Save the current flows of `br-int` on that node, then flush them.
+
+   > **Warning:** Flushing `br-int` removes every OpenFlow flow of the node's integration bridge, so all Pod traffic on that node stops until the flows are programmed again by the OVN Pods restarted in step 3. Precondition: only on the node with the Cause 6 signature, Causes 2 to 5 ruled out, in a window where its workloads may briefly lose network. Rollback: restart the `ovs-ovn` and `kube-ovn-cni` Pods of that node (step 3) so the flows are programmed again; the dump is for analysis only.
+
+   ```bash
+   kubectl -n kube-system exec <ovs-ovn-pod-on-this-node> -- ovs-ofctl dump-flows br-int > /root/br-int-flows-<node-name>.before.txt
+   kubectl -n kube-system exec <ovs-ovn-pod-on-this-node> -- ovs-ofctl del-flows br-int
+   ```
+
+3. Restart the OVN Pods on that node.
+
+   > **Warning:** Deleting `ovs-ovn` and `kube-ovn-cni` drops forwarding and stops sandbox creation on that node until the new Pods are Ready. Precondition: step 2 is done on this node only. The DaemonSets recreate the Pods; there is nothing to roll back.
+
+   ```bash
+   kubectl -n kube-system delete pod <ovs-ovn-pod-on-this-node> <kube-ovn-cni-pod-on-this-node>
+   kubectl -n kube-system get pod -o wide | grep -E 'kube-ovn-cni|ovs-ovn' | grep <node-name>
+   ```
+
+   Both Pods become Ready and Pods on the node regain their network. For a MySQL PXC instance that still reports `FULL_PXC_CLUSTER_CRASH`, see [MySQL PXC instance stays down with FULL_PXC_CLUSTER_CRASH after a node network failure on ACP](MySQL_PXC_instance_stays_down_with_FULL_PXC_CLUSTER_CRASH_after_a_node_network_failure_on_ACP.md).
+
 ## Diagnostic Steps
 
 Look at the host before touching Kube-OVN objects:
@@ -214,4 +251,5 @@ kubectl ko sbctl --columns=name,hostname list chassis
 - A rejoined node whose old hostname is still listed in the chassis table is Cause 4.
 - A newly added node whose `kube-ovn-cni` log ends at `finish adding chassis annotation` and whose TCP tests to `6641` and `6642` on the `ovn-central` nodes time out is Cause 5. Do not restart `ovs-ovn` or clear OVS data for this signature before the ports are tested.
 - A node of a new cluster that cannot ping the join subnet gateway, whose `ovn-controller` log shows `tcp:<ip>:6642: connection attempt timed out`, and that can ping the control-plane nodes is also Cause 5; test TCP `6642`, not ICMP.
+- A node that has been in the cluster for a long time, with no NIC, clock or hostname change, whose `kube-ovn-cni` previous log ends at `wait ovn0 gw ready`, and whose TCP tests to `6641` and `6642` connect, is Cause 6.
 - If Pods fail on the node with `no packets received from gateway` after Docker or another runtime was installed, or the node used to belong to another cluster, see the related article.

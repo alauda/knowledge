@@ -20,6 +20,7 @@ The Elasticsearch log storage (Alauda Container Platform Log Storage for Elastic
 - Event queries return no data, and an Elasticsearch pod is `Pending`. Only one of three pods may be `Running`.
 - Log queries fail for every business cluster at once, because those clusters store their logs on the global cluster.
 - Right after the disk was freed, Elasticsearch CPU is at its limit, and Kafka lag falls only slowly.
+- After a full `/cpaas` was expanded, the Elasticsearch pods are `Running`, but the console still cannot show logs.
 
 When the pods run but indices are `red` or `yellow` with unassigned shards, see [Elasticsearch log indices red or yellow with unassigned shards on ACP](./Elasticsearch_log_indices_red_or_yellow_with_unassigned_shards_on_ACP.md).
 
@@ -50,6 +51,8 @@ There are two immediate choices: expand `/cpaas` and recover, or clear all log d
 Elasticsearch and `razor` restarted recently, and Elasticsearch CPU is at its limit (for example one pod at 5.78 cores, 96.4% of the limit). Monitoring shows Elasticsearch storage at 99% to 100% until a moment when it drops to about 50%. `alauda_log` lag on some partitions is very large and starts to fall slowly from that moment.
 
 The disk had been full. Elasticsearch stayed up but could not write, and Kafka backed up. A shorter log retention then deleted old indices and freed the disk, so Elasticsearch began indexing the whole backlog at once. Raising the Elasticsearch CPU limit (to 6 cores) lets it work through the backlog, after which CPU returns to normal. Restarts of unrelated components in the same listing, such as `courier`, are not part of this cause.
+
+The same backlog follows when `/cpaas` is expanded instead of freed. The Elasticsearch pods run again, but logs still cannot be viewed, including those of business clusters whose logs are stored on the global cluster. On the global cluster, `kafka_consumergroup_lag_sum{consumergroup="alauda_log",topic="ALAUDA_LOG_TOPIC"}` is in the tens of millions, with lag of about one million on every partition, while the `alauda_audit` and `alauda_event` groups lag only slightly, and the global Elasticsearch resource usage is around 90%. After the global Elasticsearch is scaled up, the backlog decreases gradually.
 
 ## Resolution
 
@@ -118,7 +121,7 @@ The disk had been full. Elasticsearch stayed up but could not write, and Kafka b
 
 ### Cause 3: Elasticsearch CPU is high right after a full disk was freed
 
-1. Check whether the storage graph dropped sharply and whether retention was just shortened. If both are true, the CPU is the backlog being indexed.
+1. Check whether the storage graph dropped sharply and whether retention was just shortened. If both are true, the CPU is the backlog being indexed. If `/cpaas` was expanded instead, check the Kafka backlog: in Platform Management, open Operations Center > Monitoring > Monitoring Dashboards, switch to the log dashboard, and read the consumer lag of `alauda_log` on `ALAUDA_LOG_TOPIC`, or query `kafka_consumergroup_lag_sum{consumergroup="alauda_log",topic="ALAUDA_LOG_TOPIC"}`. For business clusters that store logs on the global cluster, check the global cluster.
 
    ```bash
    kubectl -n cpaas-system get pod | grep -E 'cpaas-kafka|cpaas-zookeeper|cpaas-elasticsearch|lanaya|razor'
@@ -129,7 +132,7 @@ The disk had been full. Elasticsearch stayed up but could not write, and Kafka b
 
 2. Raise the CPU limit.
 
-   > **Warning:** Raising the Elasticsearch CPU limit on the log storage plugin rolls every Elasticsearch pod, and ingestion pauses on each pod while it restarts. Precondition: only when the storage graph shows the disk was just freed, lag is falling, and CPU is at its limit. Rollback: set the previous CPU limit back on the plugin.
+   > **Warning:** Raising the Elasticsearch CPU limit on the log storage plugin rolls every Elasticsearch pod, and ingestion pauses on each pod while it restarts. Precondition: only when the storage graph shows the disk was just freed and lag is falling, or `/cpaas` was just expanded and `alauda_log` lag is large, and Elasticsearch CPU is at or near its limit. Rollback: set the previous CPU limit back on the plugin.
 
    Raise the Elasticsearch CPU on the log storage plugin (6 cores was enough here). Watch the lag fall. CPU returns to normal (below about one core per pod) once the backlog is indexed.
 
@@ -149,6 +152,7 @@ The disk had been full. Elasticsearch stayed up but could not write, and Kafka b
    | `/cpaas` is not a separate mount, or a `Pending` Elasticsearch pod on a node with the `disk-pressure` taint | Cause 1 |
    | Every business cluster failing at once, with its collector pointed at the global log storage | Cause 2 |
    | High Elasticsearch CPU right after the storage graph dropped from a full disk | Cause 3 |
+| Elasticsearch `Running` after `/cpaas` was expanded, no logs in the console, large `alauda_log` lag and Elasticsearch resource usage around 90% on the global cluster | Cause 3 |
 
 ## Related Information
 

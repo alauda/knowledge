@@ -19,6 +19,8 @@ A Helm chart is in Harbor, or an upload reported success, but Catalog, the versi
 - A new chart package was uploaded (for example with `violet push`), but the template version dropdown still offers only the previous version, and the repository (for example `public-charts`) shows last sync time `-`.
 - Upload reported `上传成功` (upload successful) and Harbor has the tag, but with a namespace of an ARM cluster selected, Catalog shows `共 0 个应用` (0 applications), `Helm Charts (0个)`, and `无应用列表` (no application list), while x86 clusters list the chart. Or the chart details open but the deploy form has no version to select. Or, after a version was deleted and the same version uploaded again, the whole chart disappears from Catalog, and creating it again reports that the version already exists.
 
+- After Harbor was upgraded from 2.6 to 2.12, the existing chart repository of type `Chart` fails to sync, and a newly created OCI Chart repository on the same Harbor does not list the charts the platform used to show.
+
 Restarting OLM Pods and refreshing the browser does not make the chart appear. `helm show chart` against the Harbor URL proves only that the registry has the package, not that Catalog has indexed it.
 
 Related articles: [Helm chart template upload fails, or the template directory cannot be selected, in Catalog on ACP](Helm_chart_template_upload_fails_or_the_template_directory_cannot_be_selected_in_Catalog_on_ACP.md).
@@ -54,6 +56,10 @@ The value is the `cpaas.io/arch` label of the platform `Chart` resource (`app.al
 - A new upload of a package whose `cpaas.io/arch` is `amd64` only writes the label back to x86, even if the chart had been set to x86 and ARM. The chart then looks deleted from ARM clusters, although `kubectl get chart -A` still lists it (named `<chartrepo>-<directory>-<chart>.<chartrepo>`) with the re-uploaded version. Deleting the version is not what removed it; the label written by the new package is.
 
 Restarting `captain` components does not make the chart appear.
+
+### Cause 6: a Chart-type repository fails to sync after Harbor is upgraded to 2.12
+
+A template repository of type `Chart` reads Harbor's ChartMuseum chart repository API (an address that contains `/chartrepo/<project>`). Upstream Harbor removed ChartMuseum in v2.8, so after Harbor is upgraded from 2.6 to 2.12 that repository fails to sync. Charts in Harbor 2.12 are stored as OCI artifacts and reach Catalog only through a repository of type OCI Chart. Creating that repository does not import the charts already in Harbor (Cause 3), and ACP 4.2 does not synchronize OCI charts automatically (Cause 1), so the templates appear only after their `.tgz` packages are uploaded through Catalog.
 
 ## Resolution
 
@@ -136,6 +142,20 @@ kubectl get artifact,artifactversion -n cpaas-system
      cpaas.io/arch: amd64.arm64
    ```
 
+### Cause 6
+
+1. Confirm that the failing repository is the old type and that an OCI Chart repository exists:
+
+   ```bash
+   kubectl get chartrepo -n cpaas-system -o custom-columns=NAME:.metadata.name,TYPE:.spec.type,URL:.spec.url,PHASE:.status.phase,REASON:.status.reason
+   ```
+
+   The old repository has type `Chart`, a URL with `/chartrepo/`, and a failed phase.
+
+2. Do not use the `Chart`-type repository to add templates any more. If no OCI Chart repository for the Harbor project exists yet, add one in the platform chart repository management.
+
+3. Upload each chart that should appear through Catalog → Helm Charts → Add Template into the OCI Chart repository, setting the template directory, as in Cause 1. Each uploaded chart is then listed.
+
 ## Diagnostic Steps
 
 ```bash
@@ -154,5 +174,6 @@ helm show chart <chart> --version <version>
 | The chart is hidden only in an ARM cluster namespace (`共 0 个应用`, "0 applications in total") | The chart's architecture label, not synchronization (Cause 5) |
 | Chart details load, the version picker is empty, and the node architecture and the `x86` / `arm` label disagree | Cause 5 |
 | The chart vanished from Catalog after a re-upload, `kubectl get chart -A` still lists it, its `cpaas.io/arch` label has no `arm64` | Cause 5 |
+| Harbor upgraded to 2.12, the repository of type `Chart` with `/chartrepo/` in its URL fails to sync | Cause 6 |
 
 On ACP 4.2, Cause 1 and Cause 2 can both apply: there is no background synchronization, and a Catalog upload is also the event that registers the chart. A synced phase together with a missing `Artifact` pair is Cause 3, not Cause 4. Restarting OLM Pods does not fix any of these causes.
