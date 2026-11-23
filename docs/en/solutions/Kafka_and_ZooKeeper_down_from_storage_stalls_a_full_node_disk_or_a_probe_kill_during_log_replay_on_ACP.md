@@ -34,6 +34,7 @@ Typical shapes of this failure:
 - The log Kafka and Elasticsearch Pods were deleted or restarted while several nodes of the global cluster were `NotReady` (Cause 4).
 - The broker PVC reports `FailedAttachVolume`, and Huawei CSI reports that `Add iscsi initiator to host` failed (Cause 5).
 - The 300000 ms timeout names one ZooKeeper Pod that is not Ready, with no `OOMKilled` and no storage fault (Cause 6).
+- One ZooKeeper Pod of the platform log storage (`cpaas-zookeeper-<n>` in `cpaas-system`) is in `CrashLoopBackOff` with exit code `1`, its log reports `Unable to load database on disk` and `The accepted epoch, <x> is less than the current epoch, <y>`, and the brokers then cannot reach ZooKeeper, so platform logs and events stop arriving (Cause 7).
 
 When the report is only "Kafka is down", check Ceph and node iowait first, before reading Kafka logs or deleting any data.
 
@@ -66,6 +67,21 @@ Other Kafka Pods can crash-loop in the same window because an application client
 ### Cause 6: ZooKeeper Pod not Ready, no OOM, and a restart clears the timeout
 
 The 300000 ms error names one ZooKeeper Pod, that Pod is not Ready, and its events do not show `OOMKilled`. A manual restart of that Pod returns the instances to normal. The underlying reason has not been identified.
+
+### Cause 7: One ZooKeeper member cannot load its on-disk data because of an epoch mismatch
+
+One ZooKeeper container keeps exiting with code `1` and is in `CrashLoopBackOff`, while the other members run. Its log shows, in this order:
+
+```text
+ERROR org.apache.zookeeper.server.persistence.Util - Last transaction was partial.
+ERROR org.apache.zookeeper.server.quorum.QuorumPeer - Unable to load database on disk
+java.io.IOException: The accepted epoch, 3c is less than the current epoch, 3d
+java.lang.RuntimeException: Unable to run quorum server
+```
+
+The snapshot is read from the member's data directory (in the container, for example `/tmp/zookeeper/version-2`). At startup ZooKeeper compares the accepted epoch with the current epoch, both stored with the local data, and refuses to start when the accepted epoch is lower. The local data of that one member is inconsistent; the healthy members still hold the ensemble's data.
+
+On the platform log storage, the Kafka brokers fail while ZooKeeper is unhealthy with `kafka.zookeeper.ZooKeeperClientTimeoutException: Timed out waiting for connection while in state: CONNECTING` and `Fatal error during KafkaServer startup`. In Grafana, the Kafka Cluster Status dashboard shows consumer lag growing and the consume rate at 0, and logs are no longer found in the console. After ZooKeeper was repaired, the brokers resumed consuming only after they were restarted.
 
 ## Resolution
 
@@ -179,6 +195,51 @@ kubectl -n <namespace> delete pod <cluster>-zookeeper-<n>
 kubectl -n <namespace> rollout status statefulset/<cluster>-zookeeper
 ```
 
+### Cause 7: One ZooKeeper member cannot load its on-disk data because of an epoch mismatch
+
+1. Confirm that exactly one member fails with the epoch error and that the others are Running and Ready:
+
+   ```bash
+   kubectl -n cpaas-system get pods -o wide | grep -E 'cpaas-zookeeper|cpaas-kafka'
+   kubectl -n cpaas-system describe pod <cpaas-zookeeper-n> | grep -E 'State|Reason|Exit Code|Restart Count'
+   kubectl -n cpaas-system logs <cpaas-zookeeper-n> --previous | grep -E 'partial|Unable to load database|accepted epoch'
+   ```
+
+2. Find the node of the failing member and the host directory behind its data volume. For the platform log storage the ZooKeeper data is on the node under `/cpaas/data/zookeeper`:
+
+   ```bash
+   kubectl -n cpaas-system get pod <cpaas-zookeeper-n> -o jsonpath='{.spec.nodeName}{"\n"}{range .spec.volumes[*]}{.name}{" "}{.hostPath.path}{"\n"}{end}'
+   ```
+
+3. On that node, back up and empty the data directory of the failing member.
+
+   > **Warning:** This deletes the local ZooKeeper data of that member. Precondition: only this one member fails with `Unable to load database on disk` and the accepted-epoch error, the other members are Running and Ready, and the directory is the one printed for this member's node in step 2. Never empty the directory of more than one member, and never while the other members are unhealthy; that loses the ensemble's data. Rollback: stop the Pod, restore the backup into the directory, and start it again.
+
+   ```bash
+   tar czf <backup-dir>/zookeeper-data-<n>.tgz -C /cpaas/data/zookeeper .
+   rm -rf /cpaas/data/zookeeper/*
+   ```
+
+4. Restart the member so it starts with an empty directory and copies the data from the healthy members:
+
+   ```bash
+   kubectl -n cpaas-system delete pod <cpaas-zookeeper-n>
+   kubectl -n cpaas-system get pods | grep cpaas-zookeeper
+   ```
+
+   All ZooKeeper Pods are `Running` and Ready, and the epoch error no longer appears in the log.
+
+5. If the brokers still log `ZooKeeperClientTimeoutException` or the consume rate stays at 0, restart Kafka.
+
+   > **Warning:** Restarting the brokers pauses log, audit and event writes until they are Ready again. Precondition: every ZooKeeper Pod is Ready, and the Kafka log shows `ZooKeeperClientTimeoutException` or `Fatal error during KafkaServer startup`, or the consume rate stays at 0. Rollback: none needed; the StatefulSet recreates the Pods.
+
+   ```bash
+   kubectl -n cpaas-system rollout restart statefulset/cpaas-kafka
+   kubectl -n cpaas-system rollout status statefulset/cpaas-kafka
+   ```
+
+6. In Grafana, the consumer group lag drains to near 0 and the consume rate follows the incoming rate. The Elasticsearch Pods are `Running`, and logs can be queried in the console again.
+
 ## Diagnostic Steps
 
 1. Separate "Pod not Ready" from "client not authorized". A running broker that returns `TopicAuthorizationException` is a client authorization problem, not this article.
@@ -213,3 +274,5 @@ journalctl -k | grep -E 'detected conn error|rejecting I/O to offline device|Fai
 7. If the broker PVC is mounted and simply 100 percent full, expand it (see *Kafka broker PVC full or still too small after expansion on ACP*) instead of deleting the data directory.
 
 8. If the 300000 ms error names a ZooKeeper Pod, describe shows no `OOMKilled`, and Causes 1, 2, and 5 do not match, it is Cause 6: restart that Pod only.
+
+9. A ZooKeeper Pod that exits with code `1` and logs `Unable to load database on disk` with `The accepted epoch, <x> is less than the current epoch, <y>` is Cause 7. A restart alone does not clear it. The brokers then log `ZooKeeperClientTimeoutException`.

@@ -13,7 +13,7 @@ ProductsVersion:
 
 ## Issue
 
-The real-time alert page reports that the availability of a Metrics Service obtained by Prometheus is not 1 (`the availability of Metrics Service != 1`), or "Prometheus failed to fetch metrics" (`Prometheus获取metrics异常`), or a node kubelet health alert. The rule stays firing for one or three minutes and sometimes clears by itself, often over and over. The Service named in the alert and its Pods are `Running`. `curl` from inside the Pod returns metrics, or an anonymous request to the Service returns HTTP 403, which only shows that the process answers. In vmagent targets the endpoint is `down`, or `up` for that Service is `0`.
+The real-time alert page reports that the availability of a Metrics Service obtained by Prometheus is not 1 (`the availability of Metrics Service != 1`; in the Chinese console `Prometheus获取Metrics的Service的可用性 != 1`), or "Prometheus failed to fetch metrics" (`Prometheus获取metrics异常`), or a node kubelet health alert. The rule stays firing for one or three minutes and sometimes clears by itself, often over and over. The Service named in the alert and its Pods are `Running`. `curl` from inside the Pod returns metrics, or an anonymous request to the Service returns HTTP 403, which only shows that the process answers. In vmagent targets the endpoint is `down`, or `up` for that Service is `0`.
 
 The built-in rule on a cluster has this shape (the `vmcluster` label is the cluster name):
 
@@ -40,6 +40,8 @@ Availability drops below 1 and later recovers with no scrape change. The backend
 ### Cause 4: cluster-enhancer-apiserver scrape duration reaches the scrape timeout
 
 The alert names `cpaas-system` / `cluster-enhancer-apiserver`, and `up` is `0` for minutes or hours, often on a cluster where the alert is sent again and again. The Pods are `Running` with normal CPU and memory. An anonymous `curl` to port `8443` returns HTTP 403 `forbidden`, which is the expected answer of this endpoint. `scrape_duration_seconds` for job `cluster-enhancer-apiserver` sits at or above the configured scrape timeout (for example `45.001` against a timeout of `45` with a sampling interval of `60`, the VictoriaMetrics plugin defaults). The scrape does not finish inside the timeout, so `up` is `0`. This was seen with image `cluster-enhancer-apiserver:v4.2.6`.
+
+On ACP 4.2.4 the same alert also comes from `cluster-enhancer-apiserver` not cleaning up its historical data. The response of each `/metrics` scrape keeps growing with the time since the Pod started, until the scrape no longer finishes inside the timeout. In this form the Pods have been `Running` for a long time without a restart and their memory usage is high (about 70% of the limit). A restart of the component clears the accumulated data and the alert. ACP 4.2.5 optimizes this growth.
 
 ### Cause 5: the alb image serves metrics over HTTP
 
@@ -145,6 +147,20 @@ kubectl -n cpaas-system delete pod <cluster-enhancer-apiserver-pod>
 
 HTTP 403 from an anonymous `curl` is not the reason `up` is 0; do not restart for it.
 
+When the Pods have been `Running` for a long time without a restart on ACP 4.2.4 and their memory usage is high, the accumulated historical data is the reason (see Root Cause). Restart the Deployment to clear it:
+
+> **Warning:** The restart rolls the `cluster-enhancer-apiserver` Pods; its metrics endpoint and the data it serves (such as certificate expiry metrics) are briefly unavailable. Precondition: the alert names `cluster-enhancer-apiserver`, the Pods are `Running` with a long age and no restarts, and their memory usage is high. Rollback is the new Pods reaching Ready.
+
+1. In the console, open a `cluster-enhancer-apiserver` Pod in `cpaas-system`, follow it to its Deployment `cluster-enhancer-apiserver`, and choose **Actions > Restart**. The same from the command line:
+
+   ```bash
+   kubectl -n cpaas-system rollout restart deployment/cluster-enhancer-apiserver
+   kubectl -n cpaas-system rollout status deployment/cluster-enhancer-apiserver
+   ```
+
+2. After the next scrapes, `up` returns to `1` and the alert clears.
+3. The data builds up again over time. Restart again when the alert returns, until the cluster runs ACP 4.2.5, where the growth is optimized.
+
 ### Cause 5: the alb image serves metrics over HTTP
 
 1. Compare the `alb` image tag with the one the platform version ships (a healthy cluster of the same version is the easiest reference):
@@ -218,7 +234,12 @@ After the restart the duplicate data is gone and the kubelet health of the node 
 
 4. The alert clears by itself and the backend's last state is `OOMKilled`: Cause 3.
 
-5. `cluster-enhancer-apiserver` Running, anonymous `curl` returns 403, and `scrape_duration_seconds` equals the scrape timeout: Cause 4. Expected after the fix: duration below the new timeout and `up` at `1`.
+5. `cluster-enhancer-apiserver` Running, anonymous `curl` returns 403, and `scrape_duration_seconds` equals the scrape timeout: Cause 4. Expected after the fix: duration below the new timeout and `up` at `1`. Pods with a long age and no restarts, memory usage around 70% of the limit, on ACP 4.2.4: the historical-data form of Cause 4, cleared by the restart.
+
+   ```bash
+   kubectl -n cpaas-system get pod | grep cluster-enhancer-apiserver
+   kubectl -n cpaas-system top pod | grep cluster-enhancer-apiserver
+   ```
 
 6. Targets page shows `server gave HTTP response to HTTPS client` on ALB endpoints after an image change: Cause 5.
 

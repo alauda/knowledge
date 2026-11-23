@@ -21,6 +21,7 @@ A GitLab toolchain integration of DevOps v3 is configured and does not work in p
 - After GitLab projects are assigned, the code management list shows an extra entry named like `project_<id>_bot_<hash>` that does not exist as a project in GitLab.
 - The integration instance shows an abnormal status with `gitlab returned error: GET .../api/v4/todos: 403 {message: 403 Forbidden - Your account has been blocked.}`.
 - A Jenkins pipeline fails to pull code from GitLab with `ERROR: Error cloning remote repo 'origin'`, `git fetch ... returned status code 128`, `remote: HTTP Basic: Access denied`, and `fatal: Authentication failed for '<repo-url>.git/'`, after the API address of the GitLab integration was changed in its integration card.
+- The project list of the GitLab integration shows `数据加载错误 请重试` (data loading error, retry). In the browser developer tools the `projects` request through `katanomi-plugin` returns `500` with `"reason": "InternalError"` and `Internal error occurred: GET http://<gitlab-host>/api/v4/projects: 500`, while every GitLab Pod is `Running`.
 
 These integrations are served by katanomi (`katanomi-api` and `katanomi-plugin` in `cpaas-system`). Each platform project is expected to have a namespace of the same name in the cluster. Related articles: "Harbor toolchain integration fails: images not selectable, katanomi-plugin timeout, or push asks for credentials" covers the Harbor integration.
 
@@ -53,6 +54,10 @@ The password stored in the integration's credential no longer matches the GitLab
 ### Cause 7: `HTTP Basic: Access denied` on clone after the integration's API address was changed away from the GitLab domain name
 
 The GitLab service is addressed by a domain name. When the API address of an existing GitLab integration is changed through the integration card to a different address, the platform does not recognize the GitLab service correctly under the new address. Code pulls from Jenkins then fail authentication with `remote: HTTP Basic: Access denied` and `fatal: Authentication failed`. Changing the integration's API address back to the GitLab domain name restores the pulls; the repository's clone URL (`spec.httpCloneUrl` of its `GitRepository` object, `meta.katanomi.dev/v1alpha1`) then uses the domain-based address again. This differs from Cause 1, where a new integration is created rather than the address of an existing one being edited.
+
+### Cause 8: projects API 500 because GitLab cannot read its repositories on NFS after an NFS change
+
+The GitLab components keep their data on NFS volumes. After maintenance on the NFS storage, such as an expansion, the existing mounts on the nodes that run the GitLab Pods become abnormal. Gitaly can still list the top of its repository volume, and `df` reports normal usage, but reading files inside a repository fails with `Remote I/O error` (for example `HEAD` or `config` under `/home/git/repositories/@hashed/...`). GitLab answers API requests that read those repositories, such as `GET /api/v4/projects` or `GET /api/v4/groups/<group>`, with 500, and the webservice log records `Gitlab::Git::CommandError` with `remote I/O error`. katanomi passes that 500 on to the integration. The Pods stay `Running` with no restarts, so the Pod list does not show the fault. Rebooting the nodes that run the GitLab Pods releases the abnormal mounts, and the projects load again.
 
 ## Resolution
 
@@ -142,6 +147,36 @@ The object shows `subType: GitUser`. In GitLab, open `/projects/<id>` for the ID
 3. Check the repository's clone URL in the platform: the `GitRepository` object of the repository shows `spec.httpCloneUrl` starting with `https://<gitlab-domain>/` again.
 4. Run the pipeline again. The clone stage completes.
 
+### Cause 8: projects API 500 because GitLab cannot read its repositories on NFS after an NFS change
+
+1. Confirm that GitLab itself fails to read repository files. Take a repository path from the webservice or Gitaly log:
+
+   ```bash
+   kubectl -n <gitlab-namespace> logs deploy/<instance>-webservice-default --tail=200 | grep -Ei 'CommandError|remote I/O'
+   kubectl -n <gitlab-namespace> logs <instance>-gitaly-0 --tail=500 | grep -i 'remote I/O'
+   kubectl -n <gitlab-namespace> exec <instance>-gitaly-0 -- ls -l /home/git/repositories/@hashed/<xx>/<yy>/<hash>.git/config
+   kubectl -n <gitlab-namespace> exec <instance>-gitaly-0 -- sh -c 'df -h /home/git/repositories; mount | grep repositories'
+   ```
+
+   `ls` fails with `Remote I/O error`, while `df` answers and `mount` shows the volume as `type nfs`.
+
+2. Ask the storage owner whether NFS maintenance, such as an expansion, was done before the errors started, and that the NFS server and export are healthy again.
+
+3. List the nodes that run the GitLab Pods, and reboot them one at a time.
+
+   > **Warning:** Draining and rebooting a node restarts every Pod on it, and GitLab is unavailable while its Pods move or restart. Precondition: files inside the NFS-backed GitLab volumes fail with `Remote I/O error`, the errors started after the NFS change, and the NFS server is healthy. Do it in a maintenance window. Rollback: none for the reboot; run `kubectl uncordon <node>` if you stop after the drain.
+
+   ```bash
+   kubectl -n <gitlab-namespace> get pod -o wide
+   kubectl drain <node> --ignore-daemonsets --delete-emptydir-data
+   # on the node
+   reboot
+   # after the node is Ready again
+   kubectl uncordon <node>
+   ```
+
+4. After the GitLab Pods are `Running` again, the `ls` in step 1 returns the file, and the integration project list loads.
+
 ## Diagnostic Steps
 
 ```bash
@@ -158,6 +193,7 @@ Capture the failing request in the browser developer tools; the path and the sta
 - An extra `project_<id>_bot_<hash>` tool project with subtype `GitUser`: Cause 5.
 - `403 Forbidden - Your account has been blocked` from the integration, and the same account gets `Invalid login or password.` on the GitLab login page: Cause 6.
 - Jenkins clone fails with `HTTP Basic: Access denied`, and the integration's API address is no longer the GitLab domain name: Cause 7. To check the token separately from the address, run `git ls-remote https://oauth2:<token>@<gitlab-domain>/<group>/<project>.git` from a machine that reaches GitLab; a list of refs means the token is valid and the address is the problem.
+- `500` on the integration projects API, GitLab's own `/api/v4/projects` also returns 500, DNS resolves, and Gitaly or webservice logs `Remote I/O error` on repository files: Cause 8.
 
 When katanomi logs domain resolution timeouts for a platform Service name such as `katanomi-plugin.cpaas-system`, rather than for the GitLab host, the fault is cluster DNS, not GitLab. Check the node `/etc/resolv.conf` for a `search` line with site domains, and the CoreDNS log for that Service name being forwarded upstream:
 
