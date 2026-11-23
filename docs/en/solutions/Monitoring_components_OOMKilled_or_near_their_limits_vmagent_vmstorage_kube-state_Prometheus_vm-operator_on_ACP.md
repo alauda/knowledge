@@ -24,6 +24,7 @@ A platform monitoring component in `cpaas-system` runs out of memory or stays ne
 - `kube-prometheus-exporter-kube-state` is `OOMKilled`, and the Deployment CPU and memory trend panels are empty, or an inspection flags it as abnormal.
 - The `prometheus` container is `OOMKilled` and monitoring data stops.
 - `vm-operator` restarts on OOM and cluster monitoring is abnormal.
+- Every `vmselect-cluster` Pod is `1/2` in `CrashLoopBackOff` with thousands of restarts, and the cluster overview shows the banner `监控组件异常，只能获取部分监控数据，请修复。` (the monitoring component is abnormal; only part of the monitoring data can be retrieved), while `vmagent`, `vminsert`, `vmstorage` and `kubectl top nodes` work.
 
 Sizes set directly on the live Deployment, StatefulSet or VictoriaMetrics object are often written back. The persistent place is the monitoring plugin configuration: Marketplace > Cluster Plugins > update the monitoring plugin > choose a custom scale and set the component quota. It is stored on the plugin's ModuleInfo as `spec.config.components.<component>.resources` (for example `vmagent`, `vmstorage`, `vmselect`, `kubeStateExporter`, `prometheus`).
 
@@ -68,6 +69,18 @@ The `prometheus` container is `OOMKilled` / exit `137` (for example `prometheus-
 ### Cause 5: vm-operator is OOMKilled
 
 After the cluster recovered from an outage, global monitoring dashboards were abnormal and `vm-operator` on the business cluster restarted with `OOMKilled`. Hosts near 100% memory at the same time are a separate problem to handle on the nodes.
+
+### Cause 6: vmselect is OOMKilled by its memory limit
+
+`vmselect` is the VictoriaMetrics query component; the console reads monitoring data through it. When its container exceeds its memory limit (for example request `1000Mi` / limit `4Gi`), `kubectl describe pod vmselect-cluster-<n>` shows `Last State: Terminated`, `Reason: OOMKilled`, `Exit Code: 137`, the Pod waits in `CrashLoopBackOff`, and the events repeat `Liveness probe failed: Get "http://<pod-ip>:8481/health": dial tcp <pod-ip>:8481: connect: connection refused`. The `proxy` container of the same Pod stays Running, so the Pod shows `1/2`. Collection, write and storage keep running, so only queries fail and the console reports partial monitoring data.
+
+The termination message and the previous log show the queries that were running at the kill, for example repeated `certificate_expires_time` queries that fail with:
+
+```text
+cannot select more than -search.maxSamplesPerQuery=1000000000 samples; possible solutions: increase the -search.maxSamplesPerQuery; reduce time range for the query; use more specific label filters in order to select fewer series
+```
+
+High memory on the nodes at the same time is not, by itself, proof of this cause; the container's own termination reason is.
 
 ## Resolution
 
@@ -160,6 +173,29 @@ kubectl -n cpaas-system describe pod <vm-operator-pod> | grep -E 'Reason|Exit Co
 
 Raise the `vm-operator` resources in the plugin configuration, then recreate the other monitoring Pods in `cpaas-system` one component at a time. Cluster monitoring displays normally afterwards.
 
+### Cause 6: vmselect is OOMKilled by its memory limit
+
+1. Confirm the termination reason and read the current limit of the `vmselect` container:
+
+   ```bash
+   kubectl -n cpaas-system get pod | grep vmselect
+   kubectl -n cpaas-system describe pod vmselect-cluster-0 | grep -E 'Reason|Exit Code|Restart Count|memory'
+   kubectl -n cpaas-system logs vmselect-cluster-0 -c vmselect --previous --tail=200
+   ```
+
+2. Raise the `vmselect` limit in the plugin configuration (`spec.config.components.vmselect.resources`): Marketplace > Cluster Plugins > select the cluster > update the VictoriaMetrics monitoring plugin > set the quota to custom > expand **More** > raise the `vmselect` limit. Without a better measurement, double the current limit.
+
+   > **Warning:** Saving the plugin rolls the `vmselect-cluster` Pods; console monitoring queries fail until they are Ready, and a size the nodes cannot hold leaves a Pod Pending. Precondition: the last termination of the `vmselect` container is `OOMKilled`. Rollback: set the previous values in the same form.
+
+3. Wait for the Pods to be recreated, confirm the new limit, and watch the restart count and memory use:
+
+   ```bash
+   kubectl -n cpaas-system get pod vmselect-cluster-0 -o jsonpath='{range .spec.containers[*]}{.name}{" "}{.resources.limits.memory}{"\n"}{end}'
+   kubectl -n cpaas-system top pod | grep vmselect
+   ```
+
+If the previous log is dominated by `certificate_expires_time` queries, also count those series as in step 4 of Diagnostic Steps.
+
 ## Diagnostic Steps
 
 1. Describe the restarting Pod. `OOMKilled` on `vmagent`, with or without the queue-offset line, is Cause 1:
@@ -182,3 +218,5 @@ Raise the `vm-operator` resources in the plugin configuration, then recreate the
    A very large count is query overload, not this article.
 
 5. `prometheus` `OOMKilled` with no WAL checksum line is Cause 4. `vm-operator` `OOMKilled` is Cause 5.
+
+6. `vmselect-cluster` Pods at `1/2` in `CrashLoopBackOff` whose `vmselect` container last terminated with `OOMKilled` / `137`, while `vmagent`, `vminsert` and `vmstorage` are Running: Cause 6. If `vmselect` is Running and port 11780 on the cluster VIP cannot be reached from the global cluster, the partial-data banner comes from that network path instead; see [Monitoring pages return 502 or context deadline exceeded because port 11780 on the cluster VIP is blocked on ACP](Monitoring_pages_return_502_or_context_deadline_exceeded_because_port_11780_on_the_cluster_VIP_is_blocked_on_ACP.md).

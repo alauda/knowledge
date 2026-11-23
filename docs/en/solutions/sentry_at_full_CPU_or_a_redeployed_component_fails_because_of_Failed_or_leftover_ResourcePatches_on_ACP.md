@@ -5,6 +5,7 @@ products:
   - Alauda Container Platform
 ProductsVersion:
   - "3.12"
+  - "3.18"
   - "4.0"
   - "4.1"
   - "4.2"
@@ -19,6 +20,7 @@ ProductsVersion:
 - The platform cert-manager component keeps upgrading and never finishes.
 - After ClickHouse was installed no ClickHouse instance appears, and redeploying the ClickHouse plugin fails.
 - `olm-registry-custom`, `olm-registry-platform`, and `olm-registry-system` are all `0/1` `CrashLoopBackOff` a few minutes after they were created.
+- A ResourcePatch for the Prometheus node exporter is `Failed` with a message that `node-exporter-cert` is `Not found`, although the DaemonSet YAML still contains that volume.
 
 `sentry` (Deployment `sentry` in `cpaas-system` on each cluster) installs, upgrades, and removes plugin charts and records the result on the `ars` (AppRelease) objects. A ResourcePatch (`rpch`) records a change made to a platform-managed resource; `sentry` applies it on top of the chart every time the release is reconciled. A ResourcePatch is not removed when its plugin is uninstalled, and it is applied again when the plugin is reinstalled.
 
@@ -48,6 +50,18 @@ A component that was removed and deployed again fails, and a ResourcePatch for i
 
 - ClickHouse: the ClickHouse plugin deployment fails because of a leftover ClickHouse ResourcePatch; after it is deleted, the plugin deploys normally. Separately, the ClickHouse operator (for example `clickhouse-operator.v4.2.1` in `cpaas-logging`, `Succeeded`) does not create an instance by itself; the instance has to be created manually.
 - OLM: all three `olm-registry-*` Pods are `0/1` `CrashLoopBackOff` with the same restart count, and ResourcePatches related to them exist. After the patches that are no longer needed are deleted, the OLM components run normally.
+
+### Cause 4: A ResourcePatch removes volumes but keeps the volumeMounts that use them
+
+`kubectl get rpch -A` shows a ResourcePatch for release `cpaas-system/kube-prometheus` that targets DaemonSet `kube-prometheus-exporter-node` in `cpaas-system` with `phase: Failed` and a status message such as:
+
+```text
+DaemonSet.apps "kube-prometheus-exporter-node" is invalid: [spec.template.spec.containers[0].volumeMounts[0].name: Not found: "node-exporter-config", spec.template.spec.containers[0].volumeMounts[1].name: Not found: "node-exporter-cert"]
+```
+
+Its `spec.jsonPatch` removes entries from `/spec/template/spec/volumes` by index (for example `volumes/0` and `volumes/1`, which hold `node-exporter-config` and `node-exporter-cert`), but leaves the container `volumeMounts` entries that refer to those volumes by name. The patched DaemonSet therefore fails API validation, and the ResourcePatch goes to `Failed`. The same patch can carry other operations, for example `add` on `/spec/template/spec/serviceAccount` or `/spec/template/spec/affinity`.
+
+The validation runs on the result of the patch, not on the live object. Because the patch is never applied, the running DaemonSet and its Pods still have `node-exporter-config` and `node-exporter-cert`, and node-exporter keeps working; this is why the volume appears to be present.
 
 ## Resolution
 
@@ -124,6 +138,40 @@ Redeploy the ClickHouse plugin, or watch the OLM registry Pods recover (`kubectl
 kubectl get csv -n cpaas-logging | grep -i clickhouse
 ```
 
+### Cause 4: A ResourcePatch removes volumes but keeps the volumeMounts that use them
+
+1. Read the failed ResourcePatch and compare it with the live DaemonSet:
+
+   ```bash
+   kubectl get rpch -A | grep -i -E 'prometheus|failed'
+   kubectl get rpch <rpch-name> -o yaml
+   kubectl get ds -n cpaas-system kube-prometheus-exporter-node \
+     -o jsonpath='{range .spec.template.spec.volumes[*]}volume: {.name}{"\n"}{end}{range .spec.template.spec.containers[*]}container: {.name}{"\n"}{range .volumeMounts[*]}mount: {.name}{" -> "}{.mountPath}{"\n"}{end}{end}'
+   kubectl get ds -n cpaas-system kube-prometheus-exporter-node
+   ```
+
+   Note every operation in `spec.jsonPatch`, not only the `remove` lines, so the owner can decide which customizations are still wanted.
+
+2. Back up the ResourcePatch and the DaemonSet:
+
+   ```bash
+   mkdir -p "$HOME/rpch-backup"
+   kubectl get rpch <rpch-name> -o yaml > "$HOME/rpch-backup/<rpch-name>.yaml"
+   kubectl get ds -n cpaas-system kube-prometheus-exporter-node -o yaml > "$HOME/rpch-backup/kube-prometheus-exporter-node.yaml"
+   ```
+
+3. Delete the failed ResourcePatch.
+
+   > **Warning:** Deleting the ResourcePatch drops every customization it carries for this DaemonSet. A `Failed` patch is not being applied, so the running node-exporter does not change. Precondition: only when the ResourcePatch is `Failed` with `volumeMounts[...].name: Not found` for volumes that its own `remove` operations delete, and the backups are written. Rollback: `kubectl apply -f "$HOME/rpch-backup/<rpch-name>.yaml"` (remove `metadata.resourceVersion` and `metadata.uid` first), which returns the `Failed` state.
+
+   ```bash
+   kubectl delete rpch <rpch-name>
+   ```
+
+   If `kubectl get rpch -A` shows a namespace for the object, add `-n <namespace>` to the commands.
+
+4. If a customization is still needed, make it again against the current DaemonSet. Do not reapply the old patch: a change that removes a volume must also remove every `volumeMounts` entry that uses it.
+
 ## Diagnostic Steps
 
 ```bash
@@ -137,4 +185,5 @@ kubectl -n cpaas-system logs <sentry-pod> --tail=300 | grep -E 'ResourcePatch|in
 - One `sentry` Pod near its CPU limit logging `ResourcePatch Reconcile` with `invalid index referenced`, and `Failed` ResourcePatches: Cause 1.
 - A stuck cert-manager upgrade with `jetstack/...` images: Cause 2.
 - A redeployed ClickHouse plugin or OLM registry failing while an old ResourcePatch for it exists: Cause 3.
+- A `Failed` ResourcePatch whose message is `is invalid` with `volumeMounts[...].name: Not found`, while the live object still has those volumes and its Pods are Ready: Cause 4.
 - `sentry` restarting with `OOMKilled`: see the related article on stuck installs and uninstalls.
