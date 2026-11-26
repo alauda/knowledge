@@ -12,6 +12,8 @@ ProductsVersion: []
 
 Creating a custom application from the YAML page of the console fails with a **Resource already exists** error. Renaming the application and creating it again fails the same way, while applying the same resources with `kubectl` works.
 
+The same mistake can also surface without a visible error: a native application created on the YAML create page (**Application Management** > **Native Applications** > **Create from YAML**) is listed in the console, but it shows no compute components.
+
 The error details show:
 
 ```json
@@ -64,7 +66,7 @@ Renaming does not help because the console Application and the pasted Applicatio
    kubectl -n <namespace> delete application <name>
    ```
 
-2. Create the custom application again and paste only the workload YAML, for example the StatefulSet. Do not include an `apiVersion: app.k8s.io/v1beta1` / `kind: Application` object or its `componentKinds`, `assemblyPhase` or `status` fields.
+2. Create the custom application again and paste only the workload YAML, for example the StatefulSet or Deployment. Enter the application name on the page; the console generates the `Application` from it. Do not include an `apiVersion: app.k8s.io/v1beta1` / `kind: Application` object or its `componentKinds`, `assemblyPhase` or `status` fields.
 
    ```yaml
    apiVersion: apps/v1

@@ -22,6 +22,7 @@ Something outside the ACP objects changed how the platform address, the API endp
 - After a new `global` installation, the administrator no longer sees **Operations Center** or **Marketplace Management**, in every browser and in an incognito window.
 - After a `global` upgrade, the overview and App Market pages do not render.
 - How do I change the platform domain, and does the old address still work after a new one is added?
+- A new access address was added in **Update Platform Access Address** and is listed under `spec.alternativeURLs` of `prdb` `base`, but opening the platform through it fails: the redirect to the login page reports that the domain is not allowed, while the original address works.
 
 Check, in order: is a `global` control-plane node abnormal, is the domain registered as a platform access address (`prdb` `base`), and does the platform domain resolve inside the cluster.
 
@@ -48,6 +49,10 @@ After a `global` upgrade, the overview and App Market pages do not render. Some 
 ### Cause 5: an address added under Other Access Address does not replace the deployment address
 
 In **Administrator** > **System Settings** > **Platform Parameters**, the platform access URLs show the deployment address marked `Default`. The **Update Platform Access URLs** dialog has an **Other Access Address** list. An address added there is an additional way to reach the platform; it does not replace the deployment address, so the `Default` address keeps working. There is no one-step automation for changing the platform domain.
+
+### Cause 6: a ResourcePatch on console-configmap keeps a new access address from taking effect
+
+A new domain that resolves to the `global` VIP was added under **Other Access Address**, and `kubectl get prdb base -o yaml` lists it under `spec.alternativeURLs`, but the login redirect through the new domain fails with an error that the domain is not allowed. `console-configmap` in `cpaas-system` had been edited by hand at some earlier time, and that change is kept as a ResourcePatch (`rpch`) that targets `console-configmap` (release `cpaas-system/base`, kind `ConfigMap`, status `Active`). While that ResourcePatch is active, access addresses added later through the console do not reach `console-configmap`, so the new domain never becomes an allowed address. The new domain is also absent from `dex-configmap`, which shows only the `issuer` of the original domain; that is not the cause. Adding the new domain directly to `console-configmap` makes access through it work.
 
 ## Resolution
 
@@ -123,6 +128,32 @@ To let users reach the platform by a new domain, add it under **Other Access Add
 kubectl get prdb base -o yaml | grep -i url -A5
 ```
 
+### Cause 6: a ResourcePatch on console-configmap keeps a new access address from taking effect
+
+1. Confirm that the domain is registered but not rendered, and find the ResourcePatch on `console-configmap`:
+
+   ```bash
+   kubectl get prdb base -o yaml | grep -i url -A5
+   kubectl get rpch -A | grep -i console-configmap
+   kubectl -n cpaas-system get configmap console-configmap -o yaml | grep -n -i -E '<new-domain>|<existing-platform-domain>'
+   kubectl -n cpaas-system get configmap dex-configmap -o yaml | grep -n -E '<new-domain>|issuer|redirectURIs' -A3
+   ```
+
+   The domain in `alternativeURLs`, an `Active` ResourcePatch on `console-configmap`, and no match for the new domain in `console-configmap` (only the existing platform domain) is this cause. The missing domain in `dex-configmap` is not what has to be fixed.
+
+2. Add the new domain to `console-configmap` directly, next to the entries that hold the existing platform address and in the same format.
+
+   > **Warning:** `console-configmap` controls how the console handles logins and redirects for every user; a malformed edit can break console access on all addresses. Do this only when the ResourcePatch on `console-configmap` is confirmed, the new domain is already under `alternativeURLs` and it is missing from the ConfigMap. Export the ConfigMap first; rollback: `kubectl apply -f "$HOME/console-configmap.before.yaml"`.
+
+   ```bash
+   kubectl -n cpaas-system get configmap console-configmap -o yaml > "$HOME/console-configmap.before.yaml"
+   kubectl -n cpaas-system edit configmap console-configmap
+   ```
+
+3. Open the platform through the new domain. The login page (`/console-dex/auth`) loads. Because the ResourcePatch stays in place, repeat this edit for any further address added through the console.
+
+If the browser receives a `302` through the new domain to an error page that the platform does not serve (for example a URL with `type=tap_req_app_not_found`), the request never reached the `global` VIP: a firewall, gateway or another device in front of the platform intercepts it, and the fix belongs on that device.
+
 ## Diagnostic Steps
 
 ```bash
@@ -138,4 +169,5 @@ domain login 授权码不合法, IP login works, domain missing from alternative
 Operations Center and Marketplace Management missing, unknown host in a Pod  -> Cause 3
 overview and App Market blank, a CoreDNS node has no resolver                -> Cause 4
 new domain added, old Default address still works                            -> Cause 5, by design
+new domain in alternativeURLs, redirect says domain not allowed, rpch on console-configmap -> Cause 6
 ```
