@@ -33,6 +33,7 @@ The Pod limit shown on the node details page (allocated and allocatable, for exa
 - It is a **per-node** setting; the platform has no function to change it on all nodes of a cluster in bulk.
 - It can be raised above 256, for example to 300 or 512. The node still fills up by resource requests: if Pods request large amounts of CPU or memory, the node is full before it reaches the new maximum.
 - Upgrades normally do not touch this setting. If an upgrade does revert it, change it again by hand.
+- A `--max-pods` command-line flag on the kubelet takes precedence over `maxPods` in `config.yaml`. On a node whose kubelet process runs with `--max-pods=110`, raising `maxPods` in the file (for example to 250) and restarting the kubelet changes nothing: `kubectl describe node` and `ps -ef | grep kubelet | grep max-pods` still show 110. On such a node, set the value with the flag instead.
 
 ### Cause 3: The data disk behind /var/lib/docker and /cpaas was replaced with a blank disk
 
@@ -88,6 +89,44 @@ kubectl describe node <node-name> | grep -iE -A6 'Capacity|Allocatable'
 ```
 
 Expected, for `maxPods: 210`: `pods: 210` under both `Capacity` and `Allocatable`. When the other nodes cannot take the Pods because their TopoLVM space is nearly exhausted, raising the Pod limit on the nodes that still have space lets the Pods be placed.
+
+If the value does not change and the kubelet process carries a `--max-pods` flag, pass the new value as a flag through `KUBELET_EXTRA_ARGS` in the kubelet systemd drop-in:
+
+> **Warning:** A wrong `ExecStart` or a syntax error in the drop-in stops the kubelet, and the node goes `NotReady`. Precondition: only when `ps -ef | grep kubelet` shows `--max-pods`; keep a backup copy of the drop-in. Roll back by restoring the copy, then running `systemctl daemon-reload` and restarting the kubelet.
+
+1. Read the kubelet unit and its drop-ins, and check that `ExecStart` ends with `$KUBELET_EXTRA_ARGS`. Of two `--max-pods` flags, the kubelet uses the last one, so a value in `$KUBELET_EXTRA_ARGS` wins:
+
+   ```bash
+   systemctl cat kubelet
+   ps -ef | grep kubelet | grep -o -- '--max-pods=[0-9]*'
+   ```
+
+2. Edit the drop-in that declares `ExecStart` (for example `/usr/lib/systemd/system/kubelet.service.d/10-kubeadm.conf`; `systemctl cat kubelet` prints the path), and add the value in the `[Service]` section. If the drop-in already sets `KUBELET_EXTRA_ARGS`, append `--max-pods=<new-limit>` to that line instead of adding a second one:
+
+   ```bash
+   cp -a /usr/lib/systemd/system/kubelet.service.d/10-kubeadm.conf /root/10-kubeadm.conf.bak
+   vi /usr/lib/systemd/system/kubelet.service.d/10-kubeadm.conf
+   ```
+
+   ```ini
+   [Service]
+   Environment="KUBELET_EXTRA_ARGS=--max-pods=<new-limit>"
+   ExecStart=
+   ExecStart=/usr/bin/kubelet $KUBELET_KUBECONFIG_ARGS $KUBELET_CONFIG_ARGS $KUBELET_KUBEADM_ARGS $KUBELET_EXTRA_ARGS
+   ```
+
+   Keep the `ExecStart` lines that the file already has; the example only shows that `$KUBELET_EXTRA_ARGS` comes last.
+
+3. Reload systemd, restart the kubelet and check the result:
+
+   ```bash
+   systemctl daemon-reload
+   systemctl restart kubelet
+   ps -ef | grep kubelet | grep -o -- '--max-pods=[0-9]*'
+   kubectl describe node <node-name> | grep -iE -A6 'Capacity|Allocatable'
+   ```
+
+   Expected: the last `--max-pods` value is the new limit, and `pods: <new-limit>` is shown under `Capacity` and `Allocatable`.
 
 On immutable-infrastructure nodes managed by Machine Configuration (for example HCS clusters), node files are reconciled by the platform and a direct edit is configuration drift; change `maxPods` there with *Changing the kubelet maxPods setting on immutable infrastructure nodes*.
 
@@ -159,7 +198,10 @@ free -g
 kubectl get pods -A -o wide --field-selector spec.nodeName=<node-name> --no-headers | wc -l
 kubectl describe node <node-name> | grep -iE -A6 'Allocatable'
 grep -n -i 'maxPods' /var/lib/kubelet/config.yaml
+ps -ef | grep kubelet | grep -o -- '--max-pods=[0-9]*'
 ```
+
+A `--max-pods` flag on the kubelet process overrides the file value; see the flag procedure under Cause 2.
 
 3. After a disk replacement, check what is mounted where and compare with a healthy node. Missing or empty `/var/lib/docker` and `/cpaas` mounts are Cause 3.
 
