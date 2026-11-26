@@ -22,6 +22,10 @@ Typical questions before planned work on nodes:
 - "The IaaS will migrate all VMs for a hardware expansion, with short interruptions on every node. Will the cluster be affected?"
 - "After patching we rebooted the nodes; the Pods on each node were evicted and recreated elsewhere, so replicas are now unevenly spread. Does the platform taint the node during a reboot, and can the eviction time be controlled?"
 - "All three masters of a test environment restarted at the same time. Nodes look normal; is anything else needed?"
+- "The core and aggregation switches will drop the underlay for about 10 minutes. Should we shut the master VMs down or snapshot them?"
+- "To save UPS power during an outage, can we shut down two of the three masters and run on one?"
+- "How does etcd run on a master, and how do we restart it on one master?"
+- "One master needs a maintenance window of about 20 minutes without a reboot. Can we stop its container runtime?"
 
 These procedures take nodes down one at a time while the rest of the cluster keeps running. Shutting down every node of the platform at once (a planned power outage of the whole site) is not covered here.
 
@@ -51,9 +55,29 @@ The logging components on that node have to be stopped before the node goes down
 
 Each node is rebooted, so the worker procedure applies node by node, after an etcd backup. There is no platform-specific OS upgrade procedure; the OS upgrade is carried out by the user, and the target OS version must be one the platform supports.
 
+A new kernel takes effect only after a reboot. On the global cluster, rebooting one control-plane node at a time generally does not affect workloads already running in workload clusters; the platform UI, log and monitoring collection, and components bound to that node are affected while it is down (Cause 2). Two masters must never be rebooted at the same time.
+
 ### Cause 5: IaaS hardware expansion or VM migration
 
 Whether preparation is needed depends on whether the cluster runs business workloads at all. Decide this from what is deployed, not from the cluster's name or type: a new business cluster can still hold only platform base components.
+
+Live migration of VMs has caused disconnections, so global-cluster VMs are better powered off and migrated cold. A MAC address change during the move does not affect ACP when the IPs stay the same and connectivity after the move matches the previous connectivity.
+
+### Cause 6: A short underlay network cut of about 10 minutes
+
+Device replacement drops the host and underlay networks for about 10 minutes, with no IP or gateway-rule change. If the masters cannot reach each other, etcd can lose quorum for that window, and API calls and resource changes can time out; running Pods are affected only if their path uses that network. Shutting the master VMs down, or taking VM snapshots instead of an etcd backup, is not recommended. MinIO on TopoLVM local disks can be unreachable while its nodes cannot talk to each other, and it normally reconnects after the network returns. Automatic recovery of every component the moment the network returns is not guaranteed.
+
+### Cause 7: Shutting down two of three masters is not supported
+
+A highly available control plane tolerates the loss of only one master at a time. With two of three etcd members down, the remaining member has no quorum, and the API stops accepting changes. Running a cluster on one master during a power outage, by shutting down the other two, is therefore not supported.
+
+### Cause 8: Restarting etcd on one master
+
+etcd runs one leader and several followers. On a master, etcd is the static Pod defined by `/etc/kubernetes/manifests/etcd.yaml`. It can be restarted on one master by deleting the etcd container (kubelet starts a new one), or by moving `etcd.yaml` out of the manifests directory for a while and then moving it back.
+
+### Cause 9: Stopping the container runtime on one master for a short window
+
+With three masters, stopping one for a short window leaves quorum if the other two stay up. The procedure is: drain the node, stop kubelet, remove the containers, stop the runtime (docker or containerd, matching the node), do the maintenance, then start the runtime and kubelet and confirm the Pods.
 
 ## Resolution
 
@@ -179,6 +203,19 @@ Back up etcd first (Cause 2). Then:
 
 Schedule an OS version upgrade in a coordinated maintenance window, with the same node-by-node approach.
 
+For the control-plane nodes of the global cluster:
+
+- Validate the kernel upgrade in a test environment first, and keep the original kernel installed as the rollback option.
+- Check cluster and workload health before each node: all control-plane nodes and etcd Pods healthy.
+
+  ```bash
+  kubectl get nodes -l node-role.kubernetes.io/control-plane= -o wide
+  kubectl -n kube-system get pods -l component=etcd -o wide
+  ```
+
+- Start with a control-plane node that is already `SchedulingDisabled`, if there is one. Do the next node only after the previous one is `Ready` and scheduling is restored.
+- After each reboot, verify node status, platform components, the container network, storage, and workload access before moving on.
+
 ### Cause 5: IaaS hardware expansion or VM migration
 
 Ask the cluster owner, and list what runs outside the platform's own namespaces (read-only):
@@ -198,6 +235,78 @@ kubectl get po -A | grep -vi run
 
 After any VM migration, check the container runtime on each node; a migration can corrupt the runtime data directory and runtime binaries.
 
+For global-cluster VMs, back up etcd (Cause 2), power the VMs off, and migrate them cold, keeping their IPs. After the control-plane nodes are back, compare the raft applied index of the etcd members; matching or very close values mean the members have caught up:
+
+```bash
+kubectl -n kube-system exec etcd-<node-name> -- etcdctl \
+  --endpoints=https://<master-1>:2379,https://<master-2>:2379,https://<master-3>:2379 \
+  --cacert=<trusted-ca-file> --cert=<cert-file> --key=<key-file> \
+  endpoint status -w table
+```
+
+### Cause 6: A short underlay network cut of about 10 minutes
+
+1. Do not shut the master VMs down, and do not take VM snapshots as a substitute for the etcd backup. Confirm that the latest etcd backup succeeded (Cause 2).
+2. Pause releases, scaling, and other cluster changes for the window. Leave MinIO running; owners of applications that call MinIO can stop those applications for the window.
+3. After the network returns, check in this order: master-to-master connectivity and etcd `endpoint status`; API server, node `Ready`, and platform Pods; underlay and cross-node Pod traffic; each MinIO instance; business access.
+
+### Cause 7: Shutting down two of three masters is not supported
+
+Keep at least two of the three masters of each cluster powered on for the whole outage. Shut down at most one master per cluster, with the Cause 2 procedure (etcd backup first, then a normal shutdown).
+
+```bash
+kubectl get nodes -l node-role.kubernetes.io/control-plane= -o wide
+kubectl -n kube-system get pods -l component=etcd -o wide
+```
+
+### Cause 8: Restarting etcd on one master
+
+> **Warning:** Both methods stop etcd on this master until the new container is running. Do it only when the other members are healthy in `endpoint status`, on one master at a time. Keep the moved manifest outside `/etc/kubernetes/manifests/`; a second copy left in that directory is loaded as another static Pod. Rollback for the manifest move is moving the file back; for the container delete, kubelet recreates the container itself.
+
+Delete the etcd container (containerd node; on a docker node use `docker ps | grep k8s_etcd` and `docker rm -f <container-id>`):
+
+```bash
+sudo crictl ps --name etcd
+sudo crictl rm -f <etcd-container-id>
+```
+
+Or move the manifest out, wait until the etcd container is gone, then move it back:
+
+```bash
+sudo mv /etc/kubernetes/manifests/etcd.yaml /tmp/etcd.yaml
+sudo crictl ps --name etcd
+sudo mv /tmp/etcd.yaml /etc/kubernetes/manifests/etcd.yaml
+kubectl -n kube-system get pod etcd-<node-name> -w
+```
+
+Wait until `etcd-<node-name>` is `Running` and healthy before restarting etcd on the next master.
+
+### Cause 9: Stopping the container runtime on one master for a short window
+
+1. Confirm three healthy masters and a window that does not overlap another master's downtime, and drain the node (Cause 1).
+2. Stop kubelet, the containers, and the runtime that the node uses (`systemctl cat containerd` or `systemctl cat docker` shows which).
+
+   > **Warning:** This stops every container on this master, including etcd and kube-apiserver, until the runtime and kubelet are started again. One master only, the other two healthy, in a maintenance window. Rollback: start the runtime, then kubelet. Do not run this on two masters.
+
+   ```bash
+   sudo systemctl stop kubelet
+   # containerd node
+   sudo crictl ps -aq | xargs -r sudo crictl rm -f
+   sudo systemctl stop containerd
+   # docker node
+   # sudo docker ps -aq | xargs -r sudo docker rm -f
+   # sudo systemctl stop docker
+   ```
+
+3. After the maintenance, start the runtime, then kubelet, and check the Pods on the node:
+
+   ```bash
+   sudo systemctl start containerd   # or docker
+   sudo systemctl start kubelet
+   kubectl get pods -A -o wide --field-selector spec.nodeName=<node-name>
+   kubectl uncordon <node-name>
+   ```
+
 ## Diagnostic Steps
 
 Before maintenance:
@@ -209,7 +318,7 @@ kubectl get pdb -A
 kubectl -n kube-system get pods -l component=etcd -o wide
 ```
 
-Pods with a local PV, or a `nodeSelector` or `nodeName` for this node, will not move; plan their downtime. Fewer than 3 etcd members means no control-plane node can be shut down safely.
+Pods with a local PV, or a `nodeSelector` or `nodeName` for this node, will not move; plan their downtime. Fewer than 3 etcd members means no control-plane node can be shut down safely, and with 3 members never more than one at a time (Cause 7).
 
 After maintenance:
 

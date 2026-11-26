@@ -52,9 +52,11 @@ For ACP 4.3.1 worker nodes, the recommended starting point is:
 
 The real need depends on the number of Pods, image sizes and how many versions are kept, temporary container data, log volume, and local storage. Disks can start at the initial size and be expanded as usage grows. A new node does not have to copy the disks of the existing nodes. A node that will later host log or monitoring storage needs `/cpaas` on its own mount.
 
+The node `/` directory also has a documented minimum of 50 GB. A node template with only 30 GB for `/` (for example when deploying 4.2.1) is too small: a small `/` fills up easily, and Pods on that node are then evicted.
+
 ### Cause 4: a new server must be initialized before it is added
 
-To add a server to a business cluster (for example on ACP 4.2.1): check the node against the deployment documentation of that version, run `init.sh` from the installer package of the same version on the node, then add the node through the platform. The `init.sh` kept on the first control-plane node of `global` (under `/root`) can also be copied to the new node and run there.
+To add a server to a business cluster (for example on ACP 4.2.1): check the node against the deployment documentation of that version, run `init.sh` from the installer package of the same version on the node, then add the node through the platform. The `init.sh` kept on the first control-plane node of `global` (under `/root`) can also be copied to the new node and run there. In the extracted installation package the script is in the `res` directory; in the ACP 4.2.5 package it is `installer/res/init.sh`.
 
 ### Cause 5: DefaultTasksMax must be infinity, and the business cluster ports
 
@@ -118,6 +120,13 @@ findmnt /cpaas /var/lib/containerd
 
 Plan a separate `/cpaas` volume on any node that may later become a log or monitoring storage node.
 
+Check `/` as well, and expand it to at least 50 GB before deploying if it is smaller; the expansion method depends on how the template was built (LVM, cloud disk, or partition):
+
+```bash
+df -h /
+sudo du -xsh /var/lib/containerd /var/lib/kubelet /var/log 2>/dev/null
+```
+
 ### Cause 4: a new server must be initialized before it is added
 
 1. Run the checks of your version on the new server.
@@ -128,7 +137,7 @@ Plan a separate `/cpaas` volume on any node that may later become a log or monit
    sudo bash ./init.sh
    ```
 
-   The script path inside the package can differ between versions; use the one named in that version's deployment documentation. Start the scripts with `bash`, not `sh`; an add-node script run with `sh` fails on its syntax.
+   The script path inside the package can differ between versions; use the one named in that version's deployment documentation (`res/init.sh` in the extracted package, for example `installer/res/init.sh` on 4.2.5). Start the scripts with `bash`, not `sh`; an add-node script run with `sh` fails on its syntax.
 
 3. Add the node from the cluster's node page, and check afterwards that its monitoring metrics are collected.
 

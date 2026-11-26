@@ -4,6 +4,7 @@ kind:
 products:
   - Alauda Container Platform
 ProductsVersion:
+  - "4.0"
   - "4.2"
   - "4.3"
 ---
@@ -17,6 +18,7 @@ One of the following is seen on a cluster whose operators otherwise run normally
 - The cluster functional-component page shows `redis-operator` as Processing, and it stays there. The operator Pod is not crash-looping. A managed instance under that operator is paused, and the ModuleInfo (`minfo`) of the component reports Processing.
 - `base-operator` logs keep printing certificate reread errors such as `error re-reading certificate` with `tls: private key does not match public key`, and reconciliation reports `ProductBase Reconcile error: ProductBase need retry`. `base-operator` is otherwise healthy.
 - A ClusterServiceVersion (CSV) keeps raising the same warning event, for example `DisabledCopiedCSVs: CSV copying disabled for operators/katanomi-operator.v3.20.36` hundreds of times over a few weeks, and the question is whether it is a fault.
+- The `metis` component log keeps printing certificate read errors such as `failed read certificate` with `open /webhook/serving-certs/tls.crt: no such file or directory`, and the question is whether they affect the platform.
 
 `redis-operator` that stays Processing during a platform upgrade because its Subscription waits for manual approval is a different cause; see "ACP upgrade stuck on an operator, OLM catalog, or operator-managed component".
 
@@ -48,6 +50,16 @@ DisabledCopiedCSVs: CSV copying disabled for operators/katanomi-operator.v3.20.3
 ```
 
 with counts in the hundreds over about two weeks. OLM has CSV copying turned off (`spec.features.disableCopiedCSVs: true` on the `OLMConfig` named `cluster`), and the event reports that state for each cluster-wide operator CSV. It is informational and not an error; the operators work normally and the event count simply grows.
+
+### Cause 4: metis logs failed read certificate for /webhook/serving-certs/tls.crt
+
+On ACP 4.0, the `metis` component log can repeat lines such as:
+
+```text
+failed read certificate ... open /webhook/serving-certs/tls.crt: no such file or directory
+```
+
+These lines are not an actual error and have no impact on the platform; no remediation is needed. A later release improves this log output.
 
 ## Resolution
 
@@ -94,6 +106,19 @@ A certificate error that continues after rotation has finished, or a `base-opera
 
 For what the setting controls and how to change it, see "Controlling Copied CSVs on ACP with the OLMConfig disableCopiedCSVs feature".
 
+### Cause 4: metis logs failed read certificate for /webhook/serving-certs/tls.crt
+
+1. Confirm that the lines match and that `metis` is otherwise running:
+
+   ```bash
+   kubectl get pods -A | grep metis
+   kubectl logs -n <namespace> <metis-pod> --tail=200 | grep -i 'certificate'
+   ```
+
+2. If the Pods are `Running` and the only finding is this certificate read message, leave it alone. No action is required.
+
+If the metis Pods are not `Running`, or API requests fail with a webhook error that names a metis service (for example `failed calling webhook` with `x509` or `connection refused`), the problem is not this log line; see "auth-controller2 webhook certificate missing or log burst, monitoring query credentials, and Connector tokens on ACP" for the metis webhook certificate case.
+
 ## Diagnostic Steps
 
 ```bash
@@ -106,3 +131,4 @@ kubectl get olmconfig cluster -o jsonpath='{.spec.features.disableCopiedCSVs}{"\
 - Processing `minfo`, a paused managed instance, and the operator Pod `Running`: Cause 1.
 - `error re-reading certificate` naming a key/certificate mismatch or missing PEM data, while `base-operator` and `prdb` are healthy and the lines stop after rotation: Cause 2.
 - A recurring `DisabledCopiedCSVs` warning on katanomi or Knative operator CSVs with `disableCopiedCSVs` printed as `true`: Cause 3.
+- `metis` repeating `failed read certificate` for `/webhook/serving-certs/tls.crt` while its Pods are `Running` and API requests are not rejected by a metis webhook: Cause 4.

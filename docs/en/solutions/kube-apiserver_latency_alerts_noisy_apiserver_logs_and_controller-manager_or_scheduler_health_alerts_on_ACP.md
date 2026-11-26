@@ -18,6 +18,7 @@ ProductsVersion:
 - `cluster-enhancer-apiserver` uses a lot of memory and its resources need to change.
 - The monitoring page shows kube-controller-manager as down, but `telnet 127.0.0.1 10257` on the node succeeds and the Pod is healthy. On a managed cluster the platform raises `集群内KubeScheduler的健康状态 != 1 且持续 1 分钟` and `集群内ControllerManager的健康状态 != 1 且持续 1 分钟` ("KubeScheduler / ControllerManager health status in the cluster != 1 for 1 minute", policy `cpaas-cluster-rules`), while both Pods are `1/1 Running` with no restarts.
 - `kubectl get componentstatuses` shows `controller-manager` and `scheduler` as `Unhealthy`.
+- A platform inspection reports kube-apiserver, kube-scheduler, and kube-controller-manager in an abnormal running state on one or more clusters, while the three static Pods are `Running` (kube-scheduler and kube-controller-manager may show one old restart).
 - An inspection reports apiserver errors tied to an already-compacted etcd revision and a connection reset.
 - The apiserver error-rate alert rises and stays high after worker nodes were removed from the cluster, and the failed requests are mostly `404` on `nodes`.
 
@@ -62,6 +63,10 @@ The requested historical revision was already removed by etcd auto-compaction, a
 ### Cause 7: removed worker machines are still running and keep requesting their deleted Node objects
 
 Worker nodes were removed from the cluster, so their Node objects no longer exist, but the machines themselves were left running. Each of them keeps sending `GET` requests to kube-apiserver for its own Node object, and every such request returns `404`. The constant 404 stream raises the apiserver error rate even though the cluster itself is healthy. The 404 rate jumps when the nodes are removed and then stays flat; nearly all of it is `verb=GET` on resource `nodes`, while `PATCH` on `nodes/status` stays at zero and other resources show almost no errors. Shutting down the removed machines brings the error rate back to normal.
+
+### Cause 8: the inspection cannot read control-plane metrics because vmagent is not collecting
+
+The inspection judges the control-plane components from the metrics that the monitoring stack collects, not from the Pod status. When the `vmagent` collection component on a cluster is abnormal, collection is interrupted, the inspection cannot obtain the component metrics, and it reports kube-apiserver, kube-scheduler, and kube-controller-manager as abnormal together. An old restart of kube-scheduler or kube-controller-manager, with logs from that restart window, does not explain a current abnormal result. Once `vmagent` is repaired and collecting again, the inspection results return to normal.
 
 ## Resolution
 
@@ -203,6 +208,28 @@ With a compacted-revision error plus a connection reset, no etcd restart, and no
 
 4. Re-run the queries in step 1 after a few minutes. The `404` rate on `nodes` should drop to near zero and the error-rate alert should clear.
 
+### Cause 8: the inspection cannot read control-plane metrics because vmagent is not collecting
+
+1. On each affected cluster, confirm that the control-plane static Pods are running, and read the inspection results:
+
+   ```bash
+   kubectl -n kube-system get pods -o wide | grep -E 'kube-apiserver|kube-scheduler|kube-controller-manager'
+   kubectl get modulehealth,modulehealthrecord -A
+   ```
+
+2. Check the `vmagent` collection component on the same cluster:
+
+   ```bash
+   kubectl -n cpaas-system get pods | grep vmagent
+   kubectl -n cpaas-system describe pod <vmagent-pod> | grep -E 'State|Reason|Exit Code|Restart Count'
+   kubectl -n cpaas-system logs <vmagent-pod> --tail=100
+   ```
+
+   A `vmagent` Pod that is not `Running`, is restarting or OOMKilled, or logs scrape or permission errors confirms this cause.
+
+3. Repair `vmagent` so that it collects again; for memory limits and missing `vmagent` instances see "Monitoring components OOMKilled or near their limits: vmagent, vmstorage, kube-state, Prometheus, vm-operator on ACP" and "Monitoring faults: a second Prometheus, missing vmagent-agent, vmalert OOMKilled, or Prometheus stuck in Init on ACP". Do not restart the control-plane components for this signature.
+4. Run the inspection again. The control-plane components return to normal once collection works.
+
 ## Diagnostic Steps
 
 Webhooks first, then the log signatures, then the controller-manager port:
@@ -227,5 +254,6 @@ kubectl get endpoints,pods,deploy -n <webhook-namespace>
 - `kubectl get componentstatuses` Unhealthy with the Pods Running and no monitoring failure: Cause 5.
 - Compacted-revision errors with a quiet etcd: Cause 6.
 - The error rate is mostly `404` from `GET` on `nodes`, starting when worker nodes were removed: Cause 7.
+- An inspection marks kube-apiserver, kube-scheduler, and kube-controller-manager abnormal together while the Pods are `Running`, and `vmagent` on that cluster is not healthy: Cause 8.
 
 Read-success alerts that are mostly HTTP 403 are authorization failures, not a webhook timeout. Capture one request's user and verb before deleting any webhook. When the 403s come with cert-manager webhook denials for `{cpaas-ca ClusterIssuer ait.alauda.io}` in the kube-apiserver log, they are expected; see *Certificate alerts from a custom VMRule, ait.alauda.io webhook denials, or by-design short-lived certificates on ACP* (Cause 2).
