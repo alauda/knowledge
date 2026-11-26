@@ -95,7 +95,7 @@ kubectl -n cpaas-system exec <ck-pod> -c clickhouse -- \
 kubectl -n cpaas-system top pod | grep chi-cpaas-clickhouse-replicated
 ```
 
-Rows in `system.merges` during the spike, with log query and ingestion working, match this cause. No change is needed. If the pod restarts or queries fail at the same time, use Cause 1, or see [Logging ClickHouse runs out of disk, CPU or memory, or is OOMKilled on ACP](./Logging_ClickHouse_runs_out_of_disk_CPU_or_memory_or_is_OOMKilled_on_ACP.md).
+Rows in `system.merges` during the spike, with log query and ingestion working, match this cause. No change to ClickHouse is needed. If the ClickHouse CPU alert fires on these spikes, temporarily lengthen the trigger duration of the alert rule beyond the length of one merge spike, as described under Cause 6 in [nevermore and ClickHouse log components alert on CPU or memory, restart, or ignore new resource values on ACP](./nevermore_and_ClickHouse_log_components_alert_on_CPU_or_memory_restart_or_ignore_new_resource_values_on_ACP.md). If the pod restarts or queries fail at the same time, use Cause 1, or see [Logging ClickHouse runs out of disk, CPU or memory, or is OOMKilled on ACP](./Logging_ClickHouse_runs_out_of_disk_CPU_or_memory_or_is_OOMKilled_on_ACP.md).
 
 ### Cause 3: Log query is unavailable because ClickHouse was deployed by hand instead of through the cluster plugin
 

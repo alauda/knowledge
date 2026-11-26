@@ -23,6 +23,7 @@ The log store holds the data, but the console does not show it. Typical reports:
 - "A keyword is found over the last 6 hours but shows no data over the last day."
 - "A filter that matches 59 lines still takes two minutes."
 - "Cluster logs are empty after we moved to ClickHouse, and the browser shows HTTP 500."
+- "A query over two days returns 0 logs and the page says `本次查询将超出查询超时限制` (this query will exceed the query timeout limit). Can the limit be raised?"
 
 The failure is on the query or display path between the console and the storage, not in collection. Open the browser developer tools on the failing page first. The status and body of the log query request decide which cause applies.
 
@@ -74,6 +75,18 @@ Port 11781 is another port that centralized logging uses between the global and 
 A business cluster stores its own logs in ClickHouse, and the log tables in ClickHouse hold current rows for that cluster. The log query page still shows `共 0 条日志` ("0 logs in total") with the message `cluster <cluster> not found`. In the browser developer tools, the requests `/platform/logging.alauda.io/v2/clusters/<cluster>/logs/search?logType=kubernetes&...` and `.../aggregation?logType=kubernetes&...` return `500 Internal Server Error`, and fetching the cluster list fails with `Unauthorized`.
 
 This is a known issue in some platform versions, fixed in later versions. Restarting `courier-api` and `courier` on the global cluster restores log queries. The monitoring-page form of the same stale cluster view is described in [Monitoring pages stay empty because courier-api or apollo holds a stale cluster cache on ACP](./Monitoring_pages_stay_empty_because_courier-api_or_apollo_holds_a_stale_cluster_cache_on_ACP.md).
+
+### Cause 7: On ClickHouse log storage, a wide query returns 0 logs because its estimated scan exceeds the query timeout limit
+
+A log query over a long time span returns 0 logs, and the page shows:
+
+```text
+预计需要扫描 258994179 行日志，本次查询将超出查询超时限制，您需要细化过滤条件以缩减查询范围提升查询效率。
+```
+
+In English: "An estimated 258994179 log lines need to be scanned. This query will exceed the query timeout limit. Refine the filter conditions to narrow the query scope and improve query efficiency." The page can also state that only the first 10,000 matching logs can be viewed.
+
+The limit is enforced by the ClickHouse query statement that the log query issues: a query whose estimated scan is too large is rejected. A wide time span over a high log volume reaches the limit easily, for example application logs raised to `debug` level during a load test. The limit cannot be adjusted, and adding CPU or memory to ClickHouse does not lift it.
 
 ## Resolution
 
@@ -188,6 +201,14 @@ This is a known issue in some platform versions, fixed in later versions. Restar
 
 4. The restart is a workaround. If the problem returns, plan an upgrade to a platform version that includes the fix.
 
+### Cause 7: On ClickHouse log storage, a wide query returns 0 logs because its estimated scan exceeds the query timeout limit
+
+1. Narrow the query until the message no longer appears: shorten the time range, and add exact conditions (cluster, namespace, workload or pod) together with the log content filter. For a long period, run several queries over shorter ranges.
+
+2. Do not raise the ClickHouse CPU or memory, or look for a timeout setting, to clear this message. Neither lifts the limit.
+
+3. If the volume comes from temporary `debug` logging, set the application back to its normal log level when the test ends, so that later queries scan fewer lines.
+
 ## Diagnostic Steps
 
 1. Open the browser developer tools on the failing page and read the log query request:
@@ -200,6 +221,7 @@ This is a known issue in some platform versions, fixed in later versions. Restar
    | HTTP 500 with `unknown action: aggregation` | Cause 4, read global `apollo` for `cache error` |
    | Queries empty for one business cluster only, with `razor` authentication failures there | Cause 5, test 6443 from the global nodes |
    | HTTP 500 with `cluster <cluster> not found`, and the cluster list fails with `Unauthorized` | Cause 6, read the global `courier` and `courier-api` logs |
+| 0 logs on ClickHouse with `预计需要扫描 <N> 行日志，本次查询将超出查询超时限制` (estimated scan of N lines exceeds the query timeout limit) | Cause 7, narrow the query |
 
 2. To confirm that the store holds the rows, query ClickHouse directly from a replica pod:
 
