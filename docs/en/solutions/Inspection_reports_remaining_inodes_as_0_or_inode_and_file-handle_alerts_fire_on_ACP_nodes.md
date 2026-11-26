@@ -130,6 +130,8 @@ cat /proc/sys/fs/file-max
 
 `file-nr` prints allocated handles, unused handles, and the maximum. If the allocated number is far below the maximum and `IUse%` is far below 100%, the alert threshold, not the node, is the issue, and no handling is required. If the alert is too noisy for the environment, review the threshold of that alert rule. When `IUse%` really is high, use Cause 1.
 
+For the platform inspection, the node file-handle warning fires because the allocated count (a few tens of thousands on a normal node) is above the default warning threshold, not because the host is close to running out. The threshold is changed in the inspection configuration, under **Inspection Configuration Items**, where the warning thresholds of the default items can be modified or an item disabled. A threshold of 80% of `file-max` only makes sense when `file-max` is a real limit: on some systems `cat /proc/sys/fs/file-max` prints `9223372036854775807`, which means effectively unlimited, and 80% of it never fires. In that case set an absolute threshold well above the node's normal allocation instead, for example `1000000`.
+
 ## Diagnostic Steps
 
 1. Print inode usage for every mount the alert could mean, including `/boot/efi`:

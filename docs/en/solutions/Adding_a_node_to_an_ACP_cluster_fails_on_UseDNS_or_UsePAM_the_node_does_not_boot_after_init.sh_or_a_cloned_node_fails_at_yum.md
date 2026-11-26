@@ -20,6 +20,13 @@ ProductsVersion: []
   ```
 
 - Adding a compute node to a workload cluster times out at the node check. The cluster-api component log shows connections to port 22 of the new node timing out, yet port 22 of the node answers when it is tested by hand from the host and from inside the component's container.
+- Adding a node while creating a cluster fails although the user name and password are correct and the node can be reached over SSH by hand. The node's sshd log shows the platform's login rejected:
+
+  ```text
+  User root from <source-address> not allowed because not listed in AllowUsers
+  Failed password for invalid user root from <source-address> port <port> ssh2
+  Connection closed by invalid user root <source-address> port <port> [preauth]
+  ```
 
 Related articles: "Preparing a host before adding it to an ACP cluster: node check items, disks, init script, DefaultTasksMax, root access" covers what to prepare; "Which operating systems, kernels, and CPU architectures can run in an ACP cluster" covers an add that fails with an unsupported operating system.
 
@@ -42,6 +49,10 @@ The yum task backs up the existing repository files by moving them into `/etc/yu
 ### Cause 4: the burst of SSH connections during the add is blocked as brute forcing
 
 While it checks and adds a node, the platform opens many SSH connections to the node in a short time. A security control in the node's network can classify that burst as an SSH brute-force attempt and block the source. Port 22 then stops answering only while the add is running, so the node check times out, while a single test before or after the add connects. Once the network side stops treating these connections as an attack, the node is added normally.
+
+### Cause 5: AllowUsers in sshd_config restricts logins to source addresses that do not include the platform
+
+`AllowUsers` in `/etc/ssh/sshd_config` can carry `user@host` patterns, which allow a user to log in only from the listed source addresses. When the address that the platform's SSH connections come from is not in that list, sshd rejects the login even though the password is right: the log says `not allowed because not listed in AllowUsers`, and the following `Failed password for invalid user` is a consequence of that rejection, not a wrong password. A manual SSH login from an allowed address keeps working, which makes the node look reachable. After the platform's source address is added to the allowed list, the node is added.
 
 ## Resolution
 
@@ -114,6 +125,35 @@ While it checks and adds a node, the platform opens many SSH connections to the 
 3. Ask the network or security team to exempt SSH from the platform's nodes to the new node from brute-force or intrusion-prevention blocking, and to release any block already placed on those sources.
 4. Run the node check and add the node again.
 
+### Cause 5: AllowUsers in sshd_config restricts logins to source addresses that do not include the platform
+
+1. On the node being added, find the source address that sshd rejected and the effective access rules:
+
+   ```bash
+   sudo grep -h -i 'not allowed because' /var/log/secure /var/log/auth.log 2>/dev/null | tail -n 5
+   sudo sshd -T | grep -i -E '^(allowusers|allowgroups|denyusers|denygroups) '
+   sudo grep -n -E '^\s*(AllowUsers|AllowGroups|DenyUsers|DenyGroups|Match)' /etc/ssh/sshd_config /etc/ssh/sshd_config.d/*.conf 2>/dev/null
+   ```
+
+   On systems that log sshd to the journal only, use `sudo journalctl -u sshd --since '-1h' | grep -i 'not allowed because'`.
+
+2. Add the rejected source address (or its network) to the existing `AllowUsers` line for the user the platform logs in with. Keep every entry that is already there. For example, with `root` and a source address of `198.51.100.2`:
+
+   ```text
+   AllowUsers root@192.0.2.10 root@198.51.100.2
+   ```
+
+   > **Warning:** A wrong `AllowUsers` line can lock every user out of SSH, and widening it relaxes the node's access control, so agree on the address with the owner of the node's security policy. Only when the sshd log shows `not allowed because not listed in AllowUsers` for the platform's login. Keep the current session open, back the file up, validate it, and test a new login before closing the session. Rollback: restore the backup and restart sshd.
+
+   ```bash
+   sudo cp -a /etc/ssh/sshd_config /root/sshd_config.bak
+   sudo vi /etc/ssh/sshd_config
+   sudo sshd -t && sudo systemctl restart sshd
+   sudo sshd -T | grep -i '^allowusers '
+   ```
+
+3. Add the node again.
+
 ## Diagnostic Steps
 
 1. Read the failed item of the availability check in the console.
@@ -122,3 +162,4 @@ While it checks and adds a node, the platform opens many SSH connections to the 
 2. A node that boots without the init script and does not boot after it: check whether the script contains a `nokmem` step (`grep -n -i nokmem init.sh`): Cause 2.
 3. `Installing basic packages using yum` fails with `temp_repo_0.repo' already exists`, and `ls /etc/yum.repos.d/temp/` lists files on a cloned machine: Cause 3.
 4. The node check times out, the cluster-api log shows port 22 timeouts to the node, and port 22 answers outside the add but not during it: Cause 4.
+5. The node's sshd log (`/var/log/secure`, `/var/log/auth.log`, or `journalctl -u sshd`) shows `not allowed because not listed in AllowUsers` for the platform's login, and `sshd -T` prints an `allowusers` line with `user@host` patterns that do not match that source: Cause 5.
