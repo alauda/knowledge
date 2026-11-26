@@ -22,6 +22,7 @@ Login to GitLab or Argo CD through the platform Dex fails. One of these symptoms
 - The GitLab sign-in page reports `Could not authenticate you from Dex because "Ssl connect returned=1 errno=0 peeraddr=<platform-address>:443 state=error: certificate verify failed (self-signed certificate in certificate chain)".`
 - Argo CD opened from the platform fails `LOG IN VIA OIDC` with `failed to get token: oauth2: "invalid_client" "Invalid client credentials."`, while the Argo CD admin password still works; **Create GitOps Application** is a blank page, and the browser console shows `ERROR TypeError: Cannot read properties of undefined (reading 'ecmp')`.
 - LDAP users do not receive the Argo CD groups that local users with the same kind of platform role receive.
+- Signing in to GitLab through Dex opens `/users/auth/dex` and GitLab shows `Something went wrong (500)`, while all GitLab Pods are `Running`, the Dex Pods in `cpaas-system` are `Running`, logging in with a GitLab account and password works, and the browser warns that the platform address uses a self-signed certificate.
 
 Related articles: "Harbor SSO through the platform Dex fails: wrong issuer, OAuth2Client name, or Unregistered redirect_uri console-portal" and "Toolchain SSO on a domain name after an IP-based install, and kube-apiserver OIDC for an external UI on ACP".
 
@@ -42,6 +43,10 @@ GitOps plugin 4.3.0 installed on the global cluster of ACP 4.1.3 configures Argo
 ### Cause 4: Argo CD does not map LDAP usernames that contain uppercase letters
 
 Argo CD uses the platform Dex, and the platform uses LDAP. A local user with a platform role gets a group such as `platform-admin-system` or a project administrator group in Argo CD. An LDAP user with the same kind of role does not get the group when the LDAP username contains uppercase characters, because the sync ignores them, so group-based rights (for example creating a repository) cannot be granted. LDAP usernames in lowercase get the groups. There is no setting that stores such a user in lowercase.
+
+### Cause 5: the platform address serves a self-signed certificate, which tool SSO through Dex does not support
+
+The platform Dex is served over HTTPS on the platform access address, and tool SSO through Dex requires that address to present a certificate issued by a trusted CA, such as an enterprise or public CA. When the platform access address still uses a self-signed certificate, the tool SSO feature cannot be used, and GitLab login through Dex fails with `Something went wrong (500)` on `/users/auth/dex`. This also applies when GitLab and the platform are under the same parent (second-level) domain, with GitLab serving a trusted certificate and the platform serving a self-signed one, because what matters is the certificate of the platform address. The failure often appears after the platform certificate was replaced. Direct GitLab login with a GitLab account and password is not affected. A sign-in page that names `certificate verify failed` instead is the signature of Cause 2.
 
 ## Resolution
 
@@ -116,6 +121,24 @@ Argo CD uses the platform Dex, and the platform uses LDAP. A local user with a p
 
 Use lowercase LDAP usernames for accounts that must receive Argo CD groups from platform roles. The groups that local users already show (`platform-admin-system` and the project administrator groups) confirm that the mapping works for lowercase names.
 
+### Cause 5: the platform address serves a self-signed certificate, which tool SSO through Dex does not support
+
+1. Confirm that the platform access address presents a self-signed certificate. On the `global` cluster, identical `subject` and `issuer` in `dex.tls` mean a self-signed certificate; from any client, `Verify return code: 18 (self signed certificate)` or `19 (self signed certificate in certificate chain)` matches this cause:
+
+   ```bash
+   kubectl get secret -n cpaas-system dex.tls -o jsonpath='{.data.tls\.crt}' | base64 -d | openssl x509 -noout -subject -issuer -dates
+   echo | openssl s_client -connect <platform-address>:443 -servername <platform-address> 2>/dev/null \
+     | grep -E 'subject=|issuer=|Verify return code'
+   ```
+
+2. Get a certificate for the platform access address that is issued by a trusted CA, such as an enterprise or public CA, and covers the platform domain.
+
+3. Replace the platform access address certificate with it, following the product procedure *Rotate TLS Certs of Platform Access Addresses* or [Replace the platform access certificate in dex.tls on ACP](Replace_the_platform_access_certificate_in_dex.tls_on_ACP.md).
+
+   > **Warning:** Replacing the platform access certificate changes the certificate that every browser, client and integrated tool sees on the platform address, interrupts platform HTTPS briefly, and a wrong certificate or key makes the platform unreachable over HTTPS. Do it in a maintenance window. Precondition: only when step 1 shows a self-signed certificate and the GitLab Dex login fails with the 500 page while direct GitLab login works. Rollback: back up `dex.tls` (and `dex-serving-cert`, if present) first, as the procedure describes, and re-apply the backup.
+
+4. Retry the GitLab login through Dex. Until the platform has a trusted certificate, users can sign in to GitLab directly with a GitLab account and password.
+
 ## Diagnostic Steps
 
 ```bash
@@ -129,3 +152,9 @@ kubectl get csv -A | grep -Ei 'gitops|argocd'
 - `certificate verify failed (self-signed certificate in certificate chain)` on the GitLab sign-in page: Cause 2.
 - `invalid_client` on Argo CD OIDC login, or `Cannot read properties of undefined (reading 'ecmp')` on Create GitOps Application, on ACP 4.1.3: Cause 3.
 - LDAP users missing Argo CD groups that local users have: Cause 4.
+- `Something went wrong (500)` on `/users/auth/dex`, direct GitLab login works, and the platform address presents a self-signed certificate (the certificate in `cpaas-system/dex.tls` has the same `subject` and `issuer`): Cause 5. Compare with the certificate GitLab serves, which in this case can be issued by a trusted CA:
+
+  ```bash
+  openssl s_client -connect <gitlab-address>:443 -servername <gitlab-host> </dev/null 2>/dev/null | openssl x509 -noout -subject -issuer
+  openssl s_client -connect <platform-address>:443 -servername <platform-host> </dev/null 2>/dev/null | openssl x509 -noout -subject -issuer
+  ```

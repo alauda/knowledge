@@ -58,7 +58,7 @@ Other objects listed in the same alert follow their own renewal. For example, `a
    awk '/client-certificate-data/ {print $2}' /etc/kubernetes/admin.conf | base64 -d | openssl x509 -noout -dates -subject -issuer
    ```
 
-   Continue when `/root/.kube/config` is expired or unreadable and `admin.conf` still has a future `notAfter`.
+   Continue when `/root/.kube/config` is expired or unreadable and `admin.conf` still has a future `notAfter`. `/etc/kubernetes/admin.conf` exists only on control-plane nodes; kubeadm does not write it on worker nodes. When `kubectl` fails on a worker node, run these steps on a control-plane node instead.
 
 2. Back up the file and copy `admin.conf` over it.
 

@@ -84,6 +84,16 @@ awk '/client-certificate-data/ {print $2}' /etc/kubernetes/admin.conf | base64 -
    kubectl get secret -n cpaas-system global-kubeconfig
    ```
 
+   If the Secret is not recreated, restart the `cluster-api-provider-alauda-manager` and `cluster-transformer` Pods on the global cluster so that they regenerate it.
+
+   > **Warning:** Deleting these Pods pauses cluster lifecycle reconciliation on global until the new Pods are Running; running workloads are not affected. Do this only when `global-kubeconfig` (or a `<cluster>-kubeconfig` in Cause 2) was deleted and has not come back. The Deployments recreate the Pods; if the Secret still does not reappear, restore it with `kubectl apply -f` of the backup.
+
+   ```bash
+   kubectl get pods -A | grep -E 'cluster-api-provider-alauda-manager|cluster-transformer'
+   kubectl delete pod -n <namespace> <pod-name>
+   kubectl get secret -n cpaas-system global-kubeconfig
+   ```
+
 3. Print the end date again with the command from step 1; it must be in the future. Then check that `apollo` starts and the console opens:
 
    ```bash
@@ -134,7 +144,7 @@ awk '/client-certificate-data/ {print $2}' /etc/kubernetes/admin.conf | base64 -
    kubectl get cls <cluster> -o yaml
    ```
 
-   The conditions `HealthCheck`, `Ready`, `ControlPlaneInitialized`, `ControlPlaneReady`, and `InfrastructureReady` should be `"True"` and `phase` should be `Running`. If the cluster is still abnormal, restart the Pods as in step 4 of Cause 1.
+   If the Secret is not recreated, restart the `cluster-api-provider-alauda-manager` and `cluster-transformer` Pods as in step 2 of Cause 1. The conditions `HealthCheck`, `Ready`, `ControlPlaneInitialized`, `ControlPlaneReady`, and `InfrastructureReady` should be `"True"` and `phase` should be `Running`. If the cluster is still abnormal, restart the Pods as in step 4 of Cause 1.
 
 ## Diagnostic Steps
 
