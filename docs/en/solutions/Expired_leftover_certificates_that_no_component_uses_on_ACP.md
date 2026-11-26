@@ -22,6 +22,7 @@ A certificate expiry alert or an inspection keeps naming a certificate that neve
 - Old service names such as `compliance-manage-tls` show as expired.
 - `asm-istio-cacerts-<cluster>` still alerts for a cluster that was already deleted.
 - A certificate on the global cluster is about to expire and no component of the installed version uses it.
+- In a primary/standby global (disaster recovery) setup, a newly created cluster has many TLS certificate Secrets in `cpaas-system`. Most hold the current copy of a certificate that is renewed regularly (for example a wildcard certificate), but one holds an old, expired copy. The certificate was deleted on the platform earlier and the primary global cluster no longer has it.
 
 The usual question is "what is the impact, and how do I make the alert stop?"
 
@@ -56,6 +57,10 @@ A `Certificate` on the global cluster is about to expire, and the installed vers
 ### Cause 5: asm-istio-cacerts-<cluster> remains for a cluster that was deleted
 
 The global cluster alerts on `asm-istio-cacerts-<cluster>` in `cpaas-system` although that cluster was removed from the platform. For a live cluster this certificate is the Istio intermediate CA, renewed by cert-manager about 15 days before expiry, and the alert can be ignored. For a deleted cluster it is a leftover, and the Secret of the same name can be deleted.
+
+### Cause 6: a certificate deleted on the platform remains on the standby global cluster and reaches new clusters
+
+In a primary/standby global setup, deleting a certificate that was created on the platform normally removes its Secret on the primary global cluster, on the standby global cluster, and on the workload clusters. If synchronization between the global clusters was not working when the certificate was deleted, its Secret can remain on the standby global cluster. That leftover copy keeps being distributed: a cluster created later receives it in `cpaas-system` next to the current certificate, and because nothing renews it, it shows up as an expired certificate. The fix is to delete the leftover Secret on the standby global cluster.
 
 ## Resolution
 
@@ -180,6 +185,37 @@ The global cluster alerts on `asm-istio-cacerts-<cluster>` in `cpaas-system` alt
 
    If step 1 still lists a `Certificate` of that name, cert-manager can write the Secret again after the delete; this procedure covers the Secret only.
 
+### Cause 6: a certificate deleted on the platform remains on the standby global cluster and reaches new clusters
+
+1. On the new cluster, find the expired copy and note its name and subject:
+
+   ```bash
+   for s in $(kubectl -n cpaas-system get secret --field-selector type=kubernetes.io/tls -o name); do
+     echo "$s $(kubectl -n cpaas-system get "$s" -o jsonpath='{.data.tls\.crt}' | base64 -d | openssl x509 -noout -enddate -subject 2>/dev/null)"
+   done
+   ```
+
+2. Compare the primary and the standby global clusters. Run on each:
+
+   ```bash
+   kubectl get secret -A | grep -F '<secret-name>'
+   kubectl get certificate -A | grep -F '<secret-name>'
+   ```
+
+   This cause applies when the primary global cluster has no such Secret (the certificate was deleted on purpose) and the standby global cluster still has it.
+
+3. On the standby global cluster, back up and delete the leftover Secret.
+
+   > **Warning:** Deleting the Secret removes that certificate from the standby global cluster. Do this only when step 2 shows the Secret exists on the standby and not on the primary, and step 1 shows it holds the expired copy, not the current certificate. Rollback is `kubectl apply -f` of the backup on the standby global cluster.
+
+   ```bash
+   umask 077
+   kubectl get secret -n <namespace> <secret-name> -o yaml > "$HOME/<secret-name>.standby.yaml"
+   kubectl delete secret -n <namespace> <secret-name>
+   ```
+
+4. Check the new cluster again with step 1. If the expired copy is still listed there, it no longer has a source on either global cluster; back it up and delete it on that cluster in the same way.
+
 ## Diagnostic Steps
 
 1. For the alerting name, decide whether anything uses it: check owners, Pod references, and an owning `Certificate`.
@@ -199,4 +235,5 @@ The global cluster alerts on `asm-istio-cacerts-<cluster>` in `cpaas-system` alt
    - Tekton `webhook-server-cert` that no Pod in `tekton-operator` or `tekton-pipelines` references: Cause 3.
    - A Certificate the installed version does not use, with no Pod or owner: Cause 4.
    - `asm-istio-cacerts-<cluster>` for a cluster that `kubectl get cls` no longer lists: Cause 5.
+   - In a primary/standby global setup, an expired copy of a platform-created certificate in `cpaas-system` of a new cluster, with the Secret present on the standby global cluster and absent on the primary: Cause 6.
    - A Pod mounts it, or an operator or `Certificate` owns it: not a leftover. See "Platform certificate expiry alert for a cert-manager serving certificate that renews by itself on ACP" or "Expired platform component certificate Secret such as hco-webhook-service-cert not reissued on ACP".
