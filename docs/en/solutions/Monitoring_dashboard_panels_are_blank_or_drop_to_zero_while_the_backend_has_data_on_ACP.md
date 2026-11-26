@@ -11,6 +11,7 @@ ProductsVersion:
   - 4.1
   - 4.2
   - 4.3
+  - 4.4
 ---
 
 # Monitoring dashboard panels are blank or drop to zero while the backend has data on ACP
@@ -23,6 +24,7 @@ The monitoring backend has data, but monitoring panels do not show it as expecte
 - The network packet send or receive rate drops to 0 periodically, or its latest value reads 0, while traffic is flowing.
 - Right after monitoring was deployed, the page is empty or abnormal for several minutes.
 - Every monitoring page and vmui show no data (Node and Pod counts `0`, totals `无数据`, no data) although all VictoriaMetrics Pods are `Running`.
+- After an upgrade to ACP 4.4, the ALB monitoring dashboard shows no data.
 
 Before changing any dashboard, run the panel's expression in vmui or the Prometheus UI (`https://<platform-domain>/clusters/<cluster-name>/prometheus-0`), or read the response in the browser developer tools (F12, **Network**). If the query returns data and the chart does not, use this article. If the query is empty too, the problem is in the query path; see [Monitoring pages return 502 or context deadline exceeded because port 11780 on the cluster VIP is blocked on ACP](Monitoring_pages_return_502_or_context_deadline_exceeded_because_port_11780_on_the_cluster_VIP_is_blocked_on_ACP.md).
 
@@ -35,7 +37,9 @@ Related article: [Monitoring page freezes the browser or built-in dashboards are
 - A namespace dashboard is blank while a single compute-component panel has data, and the namespace has no native application deployed. The namespace-level dashboard and the application monitoring overview monitor native applications only, so no data is the expected result.
 - CPU usage rate and memory usage rate show no data when the container has no CPU or memory limit, because the ratio to the limit cannot be computed. This applies to the Pod and application monitoring overview dashboards as well (also with VictoriaMetrics on 4.2.2). The same charts still offer a usage-amount view.
 
-Neither case is a broken scraper.
+- After an upgrade to ACP 4.4 (for example from 4.3.1 to 4.4.1), the ALB dashboard shows no data because ACP 4.4.0 removed the system ALB and replaced it with a system nginx. No system ALB is left to produce the metrics that dashboard reads.
+
+None of these cases is a broken scraper.
 
 ### Cause 2: packet-rate panels drop to zero because the expression uses irate
 
@@ -92,6 +96,8 @@ When the clock of the computer running the browser does not match the cluster ti
 
    Pods of one Deployment share its name as a prefix. Init containers are not checked by this filter.
 
+4. If the blank dashboard is the ALB dashboard on a cluster upgraded to ACP 4.4, no data is the expected result after the system ALB was replaced by the system nginx, and no change is needed.
+
 ### Cause 2: packet-rate panels drop to zero because the expression uses irate
 
 1. Find the namespace dashboards (names starting with `ns` in `cpaas-system`) and back them up:
@@ -138,7 +144,7 @@ If the page is still empty after that, follow the port 11780 article linked in t
 
 1. Run the panel expression in vmui or the Prometheus UI and read the F12 response for the chart. Expected for this article: the API returns data and the chart does not show it as expected.
 
-2. Blank usage-rate panels: check whether the namespace has native applications and whether the containers declare limits (Cause 1). Expected: no application, or an empty `limits=` field.
+2. Blank usage-rate panels: check whether the namespace has native applications and whether the containers declare limits (Cause 1). Expected: no application, or an empty `limits=` field. A blank ALB dashboard after an upgrade to ACP 4.4 is also Cause 1.
 
 3. Packet panels that drop to 0: open the dashboard object and look for `irate` in the packet expressions (Cause 2):
 

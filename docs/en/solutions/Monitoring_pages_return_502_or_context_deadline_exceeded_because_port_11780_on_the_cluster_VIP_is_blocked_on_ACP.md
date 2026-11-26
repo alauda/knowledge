@@ -44,6 +44,16 @@ From a `global` node, TCP to the workload-cluster VIP on port 11780 does not com
 
 Port 11780 is reachable, but `openssl s_client` through an external load balancer completes without a certificate, while the same handshake to a master node IP returns the platform certificate. The platform queries `https://<vip>:11780`, so the HTTPS request fails even though TCP works. The `vmselect` and `vmalertmanager-alertmanager` logs stay quiet and the page returns 500. A TCP check such as `telnet` only proves the first step and does not detect this.
 
+### Cause 3: port 11780 answers, but vmselect cannot finish the query because the VictoriaMetrics components are undersized
+
+The query to `https://<business-vip>:11780/clusters/<cluster-name>/vmselect/api/v1/query?query=...` fails with `context deadline exceeded`, all VictoriaMetrics Pods are `Running`, and a `curl` to port 11780 on the VIP from the `global` node that runs `courier-api` connects. The network path is open; the query itself does not finish. The `vmselect` log shows that its searches against `vmstorage` exceed the query timeout:
+
+```text
+2 out of 2 vmstorage nodes at group "" were unavailable during the query; a sample error: cannot perform search on vmstorage vmstorage-cluster-1.vmstorage-cluster.cpaas-system:8401: cannot execute funcName="search_v7" ... with timeout 20.000 seconds (elapsed 22.001 seconds); the timeout can be adjusted with `-search.maxQueryDuration` command-line flag ... i/o timeout; read only 0 bytes
+```
+
+Slow queries are also logged as `slow query according to -search.logSlowQueryDuration=10s`. `vmstorage`, `vmselect`, and `vmagent` do not have enough CPU and memory for the query and ingestion load, so `vmselect` gives up on `vmstorage` after 20 seconds and the platform receives `context deadline exceeded`. Removing individual alert rules or ServiceMonitors to reduce the load does not bring the data back; giving the components more resources does.
+
 ## Resolution
 
 ### Cause 1: TCP to port 11780 on the VIP does not complete
@@ -81,6 +91,22 @@ Port 11780 is reachable, but `openssl s_client` through an external load balance
 
 2. When the node presents a certificate and the VIP does not, the fault is in the virtual server for 11780 on the load balancer; have it corrected there, then repeat the VIP handshake until it returns the same certificate as the node. Reinstalling VictoriaMetrics, restarting `courier-api`, restarting workloads in `cpaas-system`, or adding a default certificate on the platform listener does not repair a VIP that drops the handshake.
 
+### Cause 3: port 11780 answers, but vmselect cannot finish the query because the VictoriaMetrics components are undersized
+
+1. On the workload cluster, read the `vmselect` log and the current sizes:
+
+   ```bash
+   kubectl -n cpaas-system logs vmselect-cluster-0 -c vmselect --tail=300 | grep -E 'were unavailable during the query|maxQueryDuration|slow query'
+   kubectl -n cpaas-system top pod | grep -E 'vmstorage|vmselect|vmagent'
+   kubectl -n cpaas-system get pod vmstorage-cluster-0 -o jsonpath='{range .spec.containers[*]}{.name}{" "}{.resources.limits}{"\n"}{end}'
+   ```
+
+2. Raise the CPU and memory of `vmstorage`, `vmselect`, and `vmagent` in the monitoring plugin configuration: Marketplace > Cluster Plugins > select the cluster > update the VictoriaMetrics monitoring plugin > set the quota to custom and raise the three components. Raising them to 2 CPU / 4 GiB restored the monitoring data.
+
+   > **Warning:** Saving the plugin rolls the `vmstorage`, `vmselect`, and `vmagent` Pods; queries and scraping pause per component until each is Ready, and a size the nodes cannot hold leaves a Pod Pending. Precondition: port 11780 answers from the `global` cluster and `vmselect` logs that `vmstorage` nodes were unavailable or the search exceeded its timeout. Rollback: set the previous values in the same form.
+
+3. Reload the monitoring page. The query returns data instead of `context deadline exceeded`.
+
 ## Diagnostic Steps
 
 1. Rule out a dead collector first. All monitoring Pods should be `Running`; an `OOMKilled` VictoriaMetrics component is a different problem:
@@ -93,7 +119,7 @@ Port 11780 is reachable, but `openssl s_client` through an external load balance
 
 3. From a `global` node, run the two `curl` commands in Cause 1. Expected results:
    - Timeout on the VIP only: Cause 1.
-   - JSON from both: the path is open; continue with the related article on stale caches.
+   - JSON from both: the path is open. If heavier monitoring queries still fail with `context deadline exceeded` and `vmselect` logs that `vmstorage` nodes were unavailable during the query, it is Cause 3; otherwise continue with the related article on stale caches.
 
 4. Run the two `openssl s_client` commands in Cause 2. A certificate from the node and none from the VIP is Cause 2.
 
