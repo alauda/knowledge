@@ -8,6 +8,7 @@ ProductsVersion:
   - 3.16.x
   - 4.0.x
   - 4.3.x
+  - 4.4.x
 ---
 
 # Cross-node Pod traffic fails on the Kube-OVN Geneve overlay because of UDP 6081, TX offload or MTU on ACP
@@ -21,6 +22,8 @@ Pods on one node cannot reach Pods on other nodes, while the hosts can reach eac
 - NodePort access through a second node is unstable, and a capture of Geneve traffic shows `IP/TCP Checksum Bad`.
 - Pods fail only on physical machines while VM nodes are fine.
 - After the node operating system was upgraded (for example to Kylin), some Pods fail to start because they cannot resolve or connect to Service names.
+- While a global cluster is being installed on Kylin nodes, many components time out connecting to the `kubernetes` Service ClusterIP on port `443`. `curl` to that address works from the hosts and fails from inside `kube-ovn-pinger`.
+- A new cluster on Kylin nodes stays in the creating state and seems to rerun its steps. The node steps of the execution progress all succeed, but `EnsureWaitClusterModuleReady` stays in progress, and `kube-ovn-pinger` is abnormal.
 - Engineers ask how to see and change the Kube-OVN MTU and why the standard value is `1400`.
 - After an MTU change, operations become slow; after the change is rolled back, containers still cannot reach external Redis or MySQL, or `ovn0` stays at `1350` instead of returning to `1400`.
 
@@ -31,6 +34,8 @@ All of these involve the overlay path between nodes: Geneve on UDP `6081`, the o
 ### Cause 1: the new node receives no Geneve traffic on UDP 6081
 
 Kube-OVN carries Pod traffic between nodes in Geneve tunnels on UDP `6081`. When a firewall, security group or switch ACL blocks that port, `tcpdump` on the new node shows no UDP `6081` from the existing nodes, the tunnel never comes up, the new node's OVN components stay abnormal, and `kube-ovn-pinger` logs `failed to parse config` because it cannot reach the API through the overlay.
+
+The same block between the worker nodes and the control-plane nodes of a newly deployed cluster makes every `kube-ovn-pinger` on the workers `0/1 CrashLoopBackOff`, while the pinger on the control-plane node is `Running`. Their log shows `failed to get self pod kube-system/<pinger-pod>: Get "https://<kubernetes-service-ip>:443/api/v1/namespaces/kube-system/pods/<pinger-pod>?timeout=15s": context deadline exceeded` followed by `failed to parse config`. This is the same log as the checksum-offload fault in Causes 2 and 3, so confirm that Geneve packets arrive before you change offload settings. When TCP `6642` to the `ovn-central` nodes is blocked as well, `kube-ovn-cni` on the workers also crash-loops with `network not ready after <n> ping to gateway`; that port is a separate rule (see [kube-ovn-cni fails on one node after a NIC rename, clock skew or hostname change on ACP](kube-ovn-cni_fails_on_one_node_after_a_NIC_rename_clock_skew_or_hostname_change_on_ACP.md), Cause 5).
 
 ### Cause 2: tx-checksum-ip-generic is on and Geneve packets are damaged
 
@@ -59,6 +64,8 @@ Situations fixed this way:
 - On a new node, `cert-manager-cainjector`, `kube-ovn-pinger`, `sentry` and other Pods are `CrashLoopBackOff`, and `coredns` is `Running` but `0/1`, logging `plugin/kubernetes: waiting for Kubernetes API before starting server`, `plugin/ready: Plugins not ready: "kubernetes"` and `starting server with unsynced Kubernetes API`. From the node, the API server Service on `443` answers; from inside the `coredns` network namespace it hangs. `ethtool -k <nic>` shows `tx-checksumming: on`.
 - On a new workload cluster of arm64 physical machines with bonded NICs, every `kube-ovn-pinger` Pod is `CrashLoopBackOff` with `failed to get self pod ... context deadline exceeded`. The physical NICs under the bond compute wrong checksums for Geneve packets; `tx off` is needed on every slave NIC of the bond, and the permanent fix is a NIC firmware update. The step-by-step procedure is in [kube-ovn-pinger CrashLoopBackOff context deadline exceeded on bonded NICs due to Geneve TX checksum offload on ACP](kube-ovn-pinger_CrashLoopBackOff_context_deadline_exceeded_on_bonded_NICs_due_to_Geneve_TX_checksum_offload_on_ACP.md).
 - After the node OS was upgraded to Kylin, some Pods fail to start because they cannot resolve or connect to Service names. With older kernels and some domestic NICs, checksum offload makes the NIC compute wrong checksums, and the receiving NIC drops the packets as invalid. There are two fixes: upgrade the kernel to `4.19.90-25.16.v2101` or later, or turn checksum offload off with `ethtool -K <nic> tx off`.
+- While an ACP 4.4.1 global cluster is installed on Kylin hosts, many components time out connecting to the `kubernetes` Service ClusterIP on `443`. `curl` to that address works from the hosts and fails from inside a `kube-ovn-pinger` Pod. From the same Pod, `https://<master-ip>:6443/healthz` answers for only one master and times out for the others with `curl: (28) Failed to connect to <master-ip> port 6443 after 5002 ms: Timeout was reached`; the hosts reach all of them. The pinger log can also show `resolve dns kubernetes.default to [<cluster-ip>] in 10001.27ms`, `ovsdb-client` queries to the OVN Southbound database on `ssl:<ovn-central-ip>:6642` ending in `signal: alarm clock`, and pings to some nodes and Pods returning `loss count 3`. An `ovn-central` Pod can log `Connection refused` to a peer on `6641` while it starts, but all three `ovn-central` Pods are `1/1 Running` with populated `ovn-nb`, `ovn-sb` and `ovn-northd` Endpoints, so the OVN control plane is not the fault. Turning NIC offload off on the Kylin hosts restored connectivity.
+- A new cluster on Kylin nodes stays in the creating state. In its execution progress every node step (`EnsurePrepareNode` through `EnsurePostClusterInstallHook`) succeeds, while `EnsureWaitClusterModuleReady` stays in progress. `kube-ovn-pinger` is abnormal because node-to-node traffic fails, so the cluster plugins (AppReleases) never become ready. Turning checksum offload off on the node NICs restores the traffic, and the cluster creation completes.
 
 ### Cause 4: which MTU Kube-OVN uses, and why the standard value is 1400
 
@@ -206,7 +213,17 @@ timeout 5 bash -c '</dev/tcp/<kubernetes-service-ip>/443' && echo open || echo b
 kubectl -n <namespace> exec <pod> -- curl -k -m 5 https://<kubernetes-service-ip>:443/healthz
 ```
 
+`kube-ovn-pinger` runs as an unprivileged user, so `ip route` and `ss` inside it fail on permissions; use `curl` from the pinger instead. Testing the `6443` port of each master separately tells a cross-node overlay fault apart from a Service problem: when one master answers from the pinger and the others time out, while the hosts reach all of them, Pod traffic to the other nodes is broken (Causes 1 to 3), and the ClusterIP `443` fails because its endpoints are those masters' `6443`. Compare with the node the pinger runs on.
+
+```bash
+kubectl -n kube-system get pod -l app=kube-ovn-pinger -o wide
+kubectl get endpoints kubernetes -n default
+kubectl -n kube-system exec <kube-ovn-pinger-pod> -- curl -vk --connect-timeout 5 --max-time 10 https://<master-ip>:6443/healthz
+kubectl -n kube-system exec <kube-ovn-pinger-pod> -- curl -vk --connect-timeout 5 --max-time 10 https://<kubernetes-service-ip>:443/healthz
+```
+
 - No UDP `6081` from the other nodes is Cause 1.
 - `tx-checksum-ip-generic: on` with failing cross-node traffic or climbing errors is Cause 2.
-- A physical or newly added Kylin node that works only after `tx off`, Pods that cannot resolve Service names after an OS upgrade to Kylin, or bonded physical NICs where API clients crash-loop with `context deadline exceeded` to the `kubernetes` Service, is Cause 3. `InCsumErrors` increasing while the Pods fail supports it. Rule out a node firewall first: if the node itself cannot reach the API server on `6443`, the problem is in the host network, not in the overlay.
+- A physical or newly added Kylin node that works only after `tx off`, Pods that cannot resolve Service names after an OS upgrade to Kylin, or bonded physical NICs where API clients crash-loop with `context deadline exceeded` to the `kubernetes` Service, or a new cluster on Kylin nodes stuck at `EnsureWaitClusterModuleReady` with `kube-ovn-pinger` abnormal, is Cause 3. `InCsumErrors` increasing while the Pods fail supports it. Rule out a node firewall first: if the node itself cannot reach the API server on `6443`, the problem is in the host network, not in the overlay.
+- A Pod that reaches the API server on `6443` of only one master and times out to the other masters and to the `kubernetes` Service, while the hosts reach all of them and UDP `6081` arrives, is a cross-node overlay fault: Cause 3 on Kylin or physical hosts.
 - Interfaces still at an old MTU after a rollback, with `ovn0` below `1400`, are Cause 5.

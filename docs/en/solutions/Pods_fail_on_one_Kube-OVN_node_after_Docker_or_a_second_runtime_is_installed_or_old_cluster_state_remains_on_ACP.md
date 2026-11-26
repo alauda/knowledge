@@ -115,5 +115,6 @@ journalctl -u containerd --since '-30m' | grep -E 'find sandbox|i/o timeout' | t
 ```
 
 - `docker` active on a containerd node, or runtime binaries that changed after a Docker install, is Cause 1. On that node, a Pod reaching the API server node on `6443` but not the `kubernetes` Service on `443` points to the same cause.
+- A Pod that reaches `6443` on only one master (often the one on its own node) and times out to the other masters as well as to the `kubernetes` Service, with no Docker running, is a cross-node overlay fault, not this article: see [Cross-node Pod traffic fails on the Kube-OVN Geneve overlay because of UDP 6081, TX offload or MTU on ACP](Cross_node_Pod_traffic_fails_on_the_Kube-OVN_Geneve_overlay_because_of_UDP_6081_TX_offload_or_MTU_on_ACP.md). Test `6443` on every master from the same Pod before concluding.
 - `invalid bearer token` in the kubelet log of a new node that already had containerd or another vendor's CNI, or a node that came from a deleted cluster, is Cause 2.
 - If `kube-ovn-cni` itself fails with `failed to parse config` or `failed to initialize config` for an old NIC name, see the related article.
