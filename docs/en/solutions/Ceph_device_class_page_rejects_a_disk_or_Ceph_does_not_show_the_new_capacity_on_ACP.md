@@ -17,6 +17,7 @@ A disk is on the node, but Ceph distributed storage on Alauda Container Platform
 
 - Adding a storage node says no devices are available, although `dd if=/dev/zero of=/dev/<device> bs=4k count=512`, `wipefs -af`, and `sgdisk --zap-all` were already run. The data disk (for example `vdb`) is still missing from the list.
 - A pool already exists on three nodes, a fourth node has one raw disk, and the page says `至少需要 3 个节点` ("at least 3 nodes are required"). The question is why expanding Ceph needs three nodes.
+- Spare disks are on the nodes, but the Add Device dialog of an existing device class will not accept a single disk and asks for disks on at least three nodes. The question is whether three disks, or disks of the same size on every node, are required.
 - A device class cannot be added for a device on a node that just joined, and the device is USB.
 - A newly added disk is listed only on the `CephCluster` resource.
 - A virtual disk under an existing OSD was enlarged; the OS shows the new size, but Ceph (or the device class capacity on the distributed storage page) still reports the old capacity, and the OSD cannot be deleted from the interface.
@@ -33,6 +34,8 @@ A disk that still holds an operating system or data is not listed, which is why 
 ### Cause 2: at least 3 nodes are required when one new node's disk is added on the pool path
 
 The three-node check belongs to creating a storage pool. A replicated pool with `size 3` and failure domain `host` needs OSDs on at least three different hosts to place its three copies, so the create path rejects a submission with only one new node. Adding a disk to an existing pool is done from the device class section, on the device class that the existing pool uses; it does not require three new nodes.
+
+When the Add Device dialog of an existing device class itself demands disks on at least three nodes, that is a front-end display bug, not a Ceph constraint. Ceph does not require three disks at once, or disks of the same size on every node, to add a device to an existing class.
 
 ### Cause 3: the new device is USB
 
@@ -91,7 +94,28 @@ kubectl -n rook-ceph get cephcluster -o yaml > cephcluster-before.yaml
 5. In the **Input Device** (`输入设备`) dialog, pick the **Node** (`节点`) and the **Specified Disk** (`指定硬盘`), for example `vdb`. Use **Add Node** (`添加 节点`) for more nodes.
 6. After the submit, check that the old disks are still under `spec.storage.nodes` and that the new OSD appears in `ceph osd tree`. The rebalance after the add generates backfill traffic; do it in a maintenance window.
 
-If the Add Device dialog of the device class itself shows `至少需要 3 个节点`, collect the dialog input and `cephcluster-before.yaml` and contact support.
+If the Add Device dialog of the device class itself shows `至少需要 3 个节点`, the dialog is wrong; add the single device to `CephCluster` directly instead of submitting the dialog:
+
+1. Save the object (as in step 2) and look at how the existing disks of that device class are declared under `spec.storage.nodes`:
+
+   ```bash
+   kubectl -n rook-ceph get cephcluster
+   kubectl -n rook-ceph get cephcluster <name> -o yaml > cephcluster-before.yaml
+   grep -n -A20 'nodes:' cephcluster-before.yaml
+   ```
+
+   > **Warning:** Editing `spec.storage` makes the operator prepare the new disk as an OSD and starts a rebalance; a wrong device name or a removed entry changes which disks Ceph uses. Precondition: the disk is the empty data disk checked with `lsblk` on that node, and you only add an entry. Rollback: `kubectl -n rook-ceph edit cephcluster <name>` and remove the added entry before an OSD is created; after the OSD exists, removing it is the product procedure for replacing or removing devices.
+
+2. Run `kubectl -n rook-ceph edit cephcluster <name>`. Under the entry of that node in `spec.storage.nodes`, add the device with the same fields the existing devices of that class carry (for example the same `config` with the device class); if the node has no entry yet, copy the shape of another node's entry and change `name` and the device name. Do not remove or rename existing entries.
+3. Check that the device appears under the node, that every earlier device is still present, and that the new OSD comes up in the device class:
+
+   ```bash
+   kubectl -n rook-ceph get cephcluster <name> -o yaml | grep -n -A20 'nodes:'
+   kubectl -n rook-ceph get pods -o wide | grep -i prepare
+   kubectl -n rook-ceph exec deploy/rook-ceph-tools -- ceph osd tree
+   ```
+
+   If no OSD appears, read the prepare log of that node; see [A raw disk added to a Ceph device class does not become an OSD on ACP](./A_raw_disk_added_to_a_Ceph_device_class_does_not_become_an_OSD_on_ACP.md).
 
 ### Cause 3: the new device is USB
 
@@ -189,6 +213,7 @@ kubectl -n rook-ceph exec deploy/rook-ceph-tools -- ceph osd df
 
 - No device available after the short wipe: Cause 1.
 - `至少需要 3 个节点` while adding one disk on a new node to an existing pool: Cause 2.
+- `至少需要 3 个节点` in the Add Device dialog of an existing device class: Cause 2, display bug; add the device in `CephCluster`.
 - `lsblk` `TRAN` is `usb`: Cause 3.
 - A disk only in `CephCluster`, or Ceph capacity stale after a virtualization grow: Cause 4.
 - The wizard says the disks lack sufficient identifying information, and `ls -l /dev/disk/by-id/` has no link for the disk: Cause 5.

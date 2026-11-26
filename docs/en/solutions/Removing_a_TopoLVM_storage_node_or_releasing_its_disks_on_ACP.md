@@ -19,6 +19,8 @@ Or the release was already attempted: a prepare job still errors, `lsblk` still 
 
 A related question is what deletes the data inside a TopoLVM PVC. TopoLVM volumes are node-local LVM logical volumes. Data is lost when the PVC, PV, or `LogicalVolume` is deleted with the volume behind it, when a node is removed from `TopolvmCluster` or its disks are released with the sequence below, or when the data disk of a node that should keep its data is wiped (`dd`, a reinstall that touches data disks, or an uninstall and reinstall of TopoLVM). Removing a node never copies its logical volumes anywhere. Decide first whether the data on the node is gone, backed up, or copied by the application.
 
+The same applies when TopoLVM worker nodes are replaced by new nodes (new nodes join first, then the old ones are removed) and the question is how to move the `sc-topolvm` PVCs to the new nodes: there is no procedure that migrates a TopoLVM PVC to another node.
+
 ## Root Cause
 
 ### Cause 1: a TopoLVM storage node has to be removed, or its disks released, while PVCs are still on it
@@ -48,6 +50,20 @@ Prerequisites:
 
 - Workloads that use PVCs on the target node are stopped or migrated, and the remaining nodes can carry them.
 - The data on the node is backed up or confirmed not needed.
+
+A TopoLVM PVC cannot be moved to another node. For a data service instance that keeps a copy of its data on other members (for example a MySQL-MGR instance with three MySQL Pods), rebuild the members on the new nodes one at a time instead, and let the instance copy the data back through its own replication. This applies only when the new nodes already provide TopoLVM storage in the same StorageClass and the instance is healthy before you start; workloads without such replication (for example a single-replica database) need a backup and restore.
+
+> **Warning:** Deleting a member's PVC destroys that member's local copy. Precondition: the instance status is healthy in the console, the other members hold the data, a new TopoLVM node in the same StorageClass has room for the volume, and only one member is rebuilt at a time. Rollback: none for the deleted volume; the member is restored only by the instance's replication.
+
+For each member, delete its PVC first and then its Pod, so that the StatefulSet recreates the Pod with a new PVC that TopoLVM provisions on a node with capacity:
+
+```bash
+kubectl -n <namespace> delete pvc <member-pvc> --wait=false
+kubectl -n <namespace> delete pod <member-pod>
+kubectl -n <namespace> get pod <member-pod> -o wide
+```
+
+Wait until the new Pod runs on a new TopoLVM node and the instance status is healthy again before the next member. Keep the old nodes out of scheduling (for example `kubectl cordon <old-node>`) so the new volume is not created on a node that is about to leave. For a PostgreSQL instance, see [How to Migrate a PostgreSQL Instance to Another Node](./How_to_Migrate_a_PostgreSQL_Instance_to_Another_Node.md).
 
 1. Save the cluster object and stop the operator so it does not write the old node back:
 
@@ -132,6 +148,7 @@ vgs
 ```
 
 - A request to remove a live node, or to free its disks for another consumer: Cause 1.
+- TopoLVM worker nodes replaced by new nodes, with PVCs of a replicated data service on them: the member-by-member rebuild in Cause 1.
 - `prepare-vg: list pv for vg <class>-<uuid> failed err:exit status 5`, no physical volume for that group in `pvs`, and `dd` already run on the node you meant to keep: Cause 2.
 
 ## Related Information
