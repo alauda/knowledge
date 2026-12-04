@@ -55,9 +55,9 @@ Use either the UI or the CLI. Do not use both for the same change.
 
 #### Option A: Cluster-plugin UI
 
-Open the target cluster's **Cluster Plugins** page, open the CoreDNS plugin, choose **Edit**, turn on **Enable DNSNameResolver**, and save. The beta.22 form field writes `spec.config.dnsNameResolver.enabled: true` to the CoreDNS `ModuleInfo`; the chart renders that field as `global.dnsNameResolver.enabled: true`.
+Open **Administrator → Clusters**, select the target cluster, open **Marketplace → Cluster Plugins**, and choose **Alauda Container Platform Cluster DNS → Update**. Turn on **Enable DNSNameResolver** and save. The beta.22 form field writes `spec.config.dnsNameResolver.enabled: true` to the CoreDNS `ModuleInfo`; the chart renders that field as `global.dnsNameResolver.enabled: true`.
 
-Screenshot location: **Administrator → Clusters → `<target-cluster>` → Cluster Plugins → CoreDNS → Edit**. Capture the enabled **Enable DNSNameResolver** switch and the saved plugin status in `evidence/kb-update-<timestamp>/03-ui-dnr-enabled.png`.
+Screenshot location: **Administrator → Clusters → `<target-cluster>` → Marketplace → Cluster Plugins → Alauda Container Platform Cluster DNS → Update**. Capture the enabled **Enable DNSNameResolver** switch and the saved plugin status in `evidence/kb-update-<timestamp>/03-ui-dnr-enabled.png`.
 
 #### Option B: CLI through the CoreDNS ModuleInfo
 
@@ -285,7 +285,7 @@ Turn off the CoreDNS switch through the same surface used to enable it:
 
   Expected output: `moduleinfo.cluster.alauda.io/<moduleinfo-name> patched`. Capture it as `evidence/kb-update-<timestamp>/17-coredns-rollback.txt`.
 
-  Screenshot location for the UI path: **Administrator → Clusters → `<target-cluster>` → Cluster Plugins → CoreDNS → Edit** with **Enable DNSNameResolver** cleared and the saved status visible. Capture it as `evidence/kb-update-<timestamp>/17-ui-dnr-disabled.png`.
+  Screenshot location for the UI path: **Administrator → Clusters → `<target-cluster>` → Marketplace → Cluster Plugins → Alauda Container Platform Cluster DNS → Update** with **Enable DNSNameResolver** cleared and the saved status visible. Capture it as `evidence/kb-update-<timestamp>/17-ui-dnr-disabled.png`.
 
 The resulting chart value is:
 
