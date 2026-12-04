@@ -16,19 +16,21 @@ id: KB261200001
 
 The ACP CoreDNS DNSNameResolver integration records the addresses returned for Kube-OVN `DNSNameResolver` objects, refreshes those addresses through CoreDNS after their stored TTL expires, and removes addresses after the TTL and the configured grace period. Kube-OVN can consume the recorded addresses when an Admin Network Policy uses a `domainNames` peer.
 
-The integration is opt-in. Set `global.dnsNameResolver.enabled` to `true` in the CoreDNS cluster plugin values. The default is `false`.
+The integration is opt-in and is disabled by default. ACP 4.6 CoreDNS chart beta.22 adds an **Enable DNSNameResolver** switch to the CoreDNS cluster plugin. You can turn it on in the cluster-plugin UI, or update the CoreDNS `ModuleInfo` from the CLI. Both paths set `spec.config.dnsNameResolver.enabled`, which the chart renders as `global.dnsNameResolver.enabled`.
 
-This procedure configures the CoreDNS side of the integration. The `dnsnameresolvers.kubeovn.io` CRD and Kube-OVN's domain-policy capability must already be available in the cluster. Enable Kube-OVN's domain-policy DNS resolver support through its normal component configuration before running the end-to-end policy check.
+This procedure configures the CoreDNS side and, separately, the Kube-OVN side of the integration. The `dnsnameresolvers.kubeovn.io` CRD and Kube-OVN's domain-policy capability must already be available in the cluster. Enabling CoreDNS does not enable Kube-OVN: set `ENABLE_DNS_NAME_RESOLVER` in `ClusterPluginInstance/kube-ovn` independently before running the end-to-end policy check.
 
 ## Prerequisites
 
-1. ACP 4.6.x or later with a CoreDNS chart that contains the DNSNameResolver integration.
-2. `kubectl` access to the target workload cluster with permission to update the CoreDNS cluster plugin and inspect resources in `kube-system`.
+1. ACP 4.6.x or later with CoreDNS chart beta.22 or later. The beta.22 chart version used for this procedure is `v4.6.0-beta.22.g9e42f0c`.
+2. Administrator access to the target cluster's Cluster Plugins page, or `kubectl` access to the ACP global cluster for the CoreDNS `ModuleInfo` and to the target workload cluster for Kube-OVN.
 3. The Kube-OVN `dnsnameresolvers.kubeovn.io` CRD is installed and established:
 
    ```bash
    kubectl get crd dnsnameresolvers.kubeovn.io
    ```
+
+   Expected output: one `dnsnameresolvers.kubeovn.io` CRD row. Capture the terminal output as `evidence/kb-update-<timestamp>/01-dnr-crd.txt`.
 
 4. For the end-to-end policy check, an authoritative DNS record and a backend address that the cluster can reach.
 
@@ -43,21 +45,69 @@ kubectl wait --for=condition=Established --timeout=30s \
   crd/dnsnameresolvers.kubeovn.io
 ```
 
+Expected output: `customresourcedefinition.apiextensions.k8s.io/dnsnameresolvers.kubeovn.io condition met`. Capture it as `evidence/kb-update-<timestamp>/02-dnr-crd-established.txt`.
+
 If the CRD is not established, install or enable the Kube-OVN capability first. Do not enable the CoreDNS integration without the API that it watches.
 
-### 2. Enable DNSNameResolver in the CoreDNS cluster plugin
+### 2. Enable CoreDNS DNSNameResolver
 
-Open the CoreDNS cluster plugin configuration and set the following chart value:
+Use either the UI or the CLI. Do not use both for the same change.
 
-```yaml
-global:
-  dnsNameResolver:
-    enabled: true
+#### Option A: Cluster-plugin UI
+
+Open the target cluster's **Cluster Plugins** page, open the CoreDNS plugin, choose **Edit**, turn on **Enable DNSNameResolver**, and save. The beta.22 form field writes `spec.config.dnsNameResolver.enabled: true` to the CoreDNS `ModuleInfo`; the chart renders that field as `global.dnsNameResolver.enabled: true`.
+
+Screenshot location: **Administrator → Clusters → `<target-cluster>` → Cluster Plugins → CoreDNS → Edit**. Capture the enabled **Enable DNSNameResolver** switch and the saved plugin status in `evidence/kb-update-<timestamp>/03-ui-dnr-enabled.png`.
+
+#### Option B: CLI through the CoreDNS ModuleInfo
+
+Use the ACP global-cluster kubeconfig to locate the CoreDNS `ModuleInfo` for the target cluster:
+
+```bash
+kubectl get moduleinfoes -n cpaas-system \
+  -l cpaas.io/cluster-name=<cluster-name>,cpaas.io/module-name=coredns,cpaas.io/module-type=plugin \
+  -o name
 ```
 
-Apply or update the cluster plugin using the platform's normal cluster-plugin workflow. Do not edit the generated Corefile, CoreDNS Deployment, or resolver operator Deployment directly; those resources are rendered from the chart values.
+Expected output: exactly one `moduleinfoes/<name>` line for the target cluster's CoreDNS plugin. Capture it as `evidence/kb-update-<timestamp>/04-coredns-moduleinfo-name.txt`.
 
-### 3. Wait for the resolver operator
+Patch that `ModuleInfo` (replace `<moduleinfo-name>` with the name returned above):
+
+```bash
+kubectl patch moduleinfoes <moduleinfo-name> -n cpaas-system \
+  --type merge \
+  -p '{"spec":{"config":{"dnsNameResolver":{"enabled":true}}}}'
+```
+
+Expected output: `moduleinfo.cluster.alauda.io/<moduleinfo-name> patched`. Capture it as `evidence/kb-update-<timestamp>/05-coredns-moduleinfo-patch.txt`.
+
+The `ModuleInfo` field is the supported CLI input. Do not edit the generated Corefile, CoreDNS Deployment, or resolver operator Deployment directly; those resources are rendered from the chart values.
+
+### 3. Enable Kube-OVN DNSNameResolver support separately
+
+In the target workload cluster, update `ClusterPluginInstance/kube-ovn` and set the Kube-OVN feature flag under `spec.config.components.func`:
+
+```bash
+kubectl patch clusterplugininstance kube-ovn \
+  --type merge \
+  -p '{"spec":{"config":{"components":{"func":{"ENABLE_DNS_NAME_RESOLVER":true}}}}}'
+```
+
+Expected output: `clusterplugininstance.cluster.alauda.io/kube-ovn patched`. Capture it as `evidence/kb-update-<timestamp>/06-kube-ovn-dnr-patch.txt`.
+
+This setting is independent of the CoreDNS switch. Confirm that the submitted configuration contains the flag before checking the rendered Kube-OVN controller:
+
+```bash
+kubectl get clusterplugininstance kube-ovn \
+  -o jsonpath='{.spec.config.components.func.ENABLE_DNS_NAME_RESOLVER}{"\n"}'
+kubectl -n kube-system get deployment kube-ovn-controller \
+  -o jsonpath='{.spec.template.spec.containers[0].args}' | \
+  grep -o -- '--enable-dns-name-resolver[^ ]*'
+```
+
+Expected output: `true`, followed by an argument beginning with `--enable-dns-name-resolver` and representing the enabled value. Capture it as `evidence/kb-update-<timestamp>/07-kube-ovn-dnr-rendered.txt`. Screenshot location: **Administrator → Clusters → `<target-cluster>` → Resources → ClusterPluginInstance `kube-ovn` → YAML (Read-Only)** and the `kube-ovn-controller` Pod's container arguments.
+
+### 4. Wait for the resolver operator
 
 The release renders `kube-system/coredns-dnsnameresolver-controller`. Wait until its configured replicas are available:
 
@@ -68,13 +118,17 @@ kubectl -n kube-system wait \
   deployment/coredns-dnsnameresolver-controller
 ```
 
-### 4. Confirm the CoreDNS restart
+Expected output: `deployment.apps/coredns-dnsnameresolver-controller condition met`. Capture it as `evidence/kb-update-<timestamp>/08-dnr-operator-available.txt`.
+
+### 5. Confirm the CoreDNS restart
 
 The CoreDNS Deployment must roll out the Corefile rendered with the integration enabled:
 
 ```bash
 kubectl -n kube-system rollout status deployment/coredns --timeout=180s
 ```
+
+Expected output: `deployment "coredns" successfully rolled out`. Capture it as `evidence/kb-update-<timestamp>/09-coredns-rollout.txt`.
 
 ## Verify the integration
 
@@ -91,12 +145,16 @@ kubectl -n kube-system get deployment coredns-dnsnameresolver-controller \
   -o jsonpath='{.status.availableReplicas}/{.spec.replicas}'; echo
 ```
 
+Expected output: the Corefile check exits 0 without printing a line, and the second command prints the configured ratio, for example `2/2`. Capture the Corefile and ratio as `evidence/kb-update-<timestamp>/10-coredns-corefile-and-operator.txt`; use **Administrator → Clusters → `<target-cluster>` → Resources → ConfigMap `cpaas-coredns` → YAML (Read-Only)** for the Corefile screenshot.
+
 The CoreDNS service account also needs resolver read and status-write permissions. Inspect the generated role:
 
 ```bash
 kubectl get clusterrole system:coredns -o yaml | \
   grep -A12 -B2 'dnsnameresolvers.kubeovn.io'
 ```
+
+Expected output: rules for `dnsnameresolvers.kubeovn.io` and `dnsnameresolvers/status`, including `get`, `list`, `watch`, `get`, `update`, and `patch`. Capture it as `evidence/kb-update-<timestamp>/11-coredns-rbac.txt`.
 
 The rules include `get`, `list`, and `watch` for `dnsnameresolvers`, and `get`, `update`, and `patch` for `dnsnameresolvers/status`.
 
@@ -113,6 +171,14 @@ spec:
   name: api.example.com.
 ```
 
+Save the manifest as `dnsnameresolver.yaml` and apply it:
+
+```bash
+kubectl apply -f dnsnameresolver.yaml
+```
+
+Expected output: `dnsnameresolver.kubeovn.io/api-example created` (or `configured` when the object already exists). Capture it as `evidence/kb-update-<timestamp>/12-dnr-create.txt`; the subsequent query output is `13-client-dns-query.txt`.
+
 From a Ready Pod that uses cluster DNS, query the name through the `kube-system/kube-dns` Service. Use a DNS client available in the Pod:
 
 ```bash
@@ -120,12 +186,16 @@ kubectl -n <client-namespace> exec <client-pod> -- \
   nslookup api.example.com kube-dns.kube-system.svc.cluster.local
 ```
 
+Expected output: a successful DNS response containing the authoritative A or AAAA address. Capture it as `evidence/kb-update-<timestamp>/13-client-dns-query.txt`.
+
 The resolver status contains the returned address under `status.resolvedNames[].resolvedAddresses[].ip`:
 
 ```bash
 kubectl get dnsnameresolver api-example -o json | \
   jq '[.status.resolvedNames[]?.resolvedAddresses[]?.ip]'
 ```
+
+Expected output: a JSON array containing the returned address. Capture it as `evidence/kb-update-<timestamp>/14-dnr-initial-status.json`.
 
 A query for a name that does not match a watched resolver still receives the normal DNS answer and does not update any resolver status.
 
@@ -141,6 +211,8 @@ A query for a name that does not match a watched resolver still receives the nor
      jq '.status.resolvedNames'
    ```
 
+   Expected output: `status.resolvedNames` contains the new address even though no client query was issued. Capture it as `evidence/kb-update-<timestamp>/15-dnr-refresh-without-client.json`.
+
 The operator queries the configured CoreDNS Service and records the new answer after the stored TTL. The refresh does not require a client query.
 
 ### 4. Verify expiry of the old address
@@ -151,6 +223,8 @@ Wait until the old address's stored TTL and the configured grace period have ela
 kubectl get dnsnameresolver api-example -o json | \
   jq '[.status.resolvedNames[]?.resolvedAddresses[]?.ip]'
 ```
+
+Expected output: the old address is absent after its TTL plus the grace period; a newly refreshed address may remain. Capture it as `evidence/kb-update-<timestamp>/16-dnr-expiry.json`.
 
 The old address is removed when its own expiry is reached. A refreshed address can be present while an older address is waiting for its own expiry.
 
@@ -198,13 +272,38 @@ From a Pod in the policy subject namespace, confirm that the recorded backend ad
 
 ## Disable or roll back
 
-Set the chart value back to `false` through the CoreDNS cluster plugin workflow:
+Turn off the CoreDNS switch through the same surface used to enable it:
+
+- In the cluster-plugin UI, edit CoreDNS and clear **Enable DNSNameResolver**.
+- From the CLI, patch the CoreDNS `ModuleInfo` in the global cluster:
+
+  ```bash
+  kubectl patch moduleinfoes <moduleinfo-name> -n cpaas-system \
+    --type merge \
+    -p '{"spec":{"config":{"dnsNameResolver":{"enabled":false}}}}'
+  ```
+
+  Expected output: `moduleinfo.cluster.alauda.io/<moduleinfo-name> patched`. Capture it as `evidence/kb-update-<timestamp>/17-coredns-rollback.txt`.
+
+  Screenshot location for the UI path: **Administrator → Clusters → `<target-cluster>` → Cluster Plugins → CoreDNS → Edit** with **Enable DNSNameResolver** cleared and the saved status visible. Capture it as `evidence/kb-update-<timestamp>/17-ui-dnr-disabled.png`.
+
+The resulting chart value is:
 
 ```yaml
 global:
   dnsNameResolver:
     enabled: false
 ```
+
+If Kube-OVN was enabled for this integration, disable it separately in the target workload cluster:
+
+```bash
+kubectl patch clusterplugininstance kube-ovn \
+  --type merge \
+  -p '{"spec":{"config":{"components":{"func":{"ENABLE_DNS_NAME_RESOLVER":false}}}}}'
+```
+
+Expected output: `clusterplugininstance.cluster.alauda.io/kube-ovn patched`. Capture it as `evidence/kb-update-<timestamp>/18-kube-ovn-rollback.txt`.
 
 After the update, confirm that the rendered Corefile has no `dnsnameresolver` line, the `system:coredns` ClusterRole has no resolver permissions, and the resolver operator Deployment is absent:
 
@@ -230,13 +329,15 @@ if grep -q 'dnsnameresolvers.kubeovn.io' <<<"$role"; then
 fi
 ```
 
-The deployment lookup should return `NotFound`; the Corefile and ClusterRole checks exit successfully only when the resolver entry and permissions are absent.
+Expected output: no output and exit status 0. The Corefile check must find no `dnsnameresolver` line, the operator lookup must be empty because `--ignore-not-found` suppresses a missing-object error, and the ClusterRole check must find no resolver permission. Capture it as `evidence/kb-update-<timestamp>/19-dnr-rollback-validation.txt`.
+
+The deployment lookup is empty because `--ignore-not-found` suppresses a missing-object error; the Corefile and ClusterRole checks exit successfully only when the resolver entry and permissions are absent.
 
 ## Troubleshooting
 
 ### The integration does not activate
 
-Check that the CoreDNS chart values contain `global.dnsNameResolver.enabled: true`, then inspect the CoreDNS AppRelease or cluster-plugin status. The recovery condition is the presence of both the `dnsnameresolver` Corefile line and the `coredns-dnsnameresolver-controller` Deployment.
+Check that the CoreDNS cluster-plugin UI or CoreDNS `ModuleInfo` contains `dnsNameResolver.enabled: true`, then inspect the CoreDNS plugin status. The recovery condition is the presence of both the `dnsnameresolver` Corefile line and the `coredns-dnsnameresolver-controller` Deployment. If the CoreDNS side is ready but Kube-OVN policies do not use the recorded addresses, inspect `ClusterPluginInstance/kube-ovn` and confirm `spec.config.components.func.ENABLE_DNS_NAME_RESOLVER` is `true`.
 
 ### DNSNameResolver status is not recorded
 
