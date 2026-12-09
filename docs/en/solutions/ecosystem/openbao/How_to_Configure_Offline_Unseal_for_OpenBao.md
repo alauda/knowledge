@@ -7,6 +7,7 @@ ProductsVersion:
   - '4.2'
   - '4.4'
   - '4.5'
+id: KB261200014
 ---
 
 # How to Configure Offline Unseal for OpenBao

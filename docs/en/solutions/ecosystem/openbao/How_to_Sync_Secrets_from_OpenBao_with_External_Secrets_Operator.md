@@ -7,6 +7,7 @@ ProductsVersion:
   - '4.2'
   - '4.4'
   - '4.5'
+id: KB261200016
 ---
 
 # How to Sync Secrets from OpenBao with External Secrets Operator

@@ -8,6 +8,7 @@ ProductsVersion:
   - '4.3'
   - '4.4'
   - '4.5'
+id: KB261200007
 ---
 
 # How to Upgrade External Secrets Operator from 0.14.4 to 2.x
