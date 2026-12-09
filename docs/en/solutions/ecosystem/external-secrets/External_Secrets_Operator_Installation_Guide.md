@@ -4,7 +4,11 @@ products:
 kind:
   - Solution
 ProductsVersion:
-  - '4.1,4.2,4.3,4.4'
+  - '4.1'
+  - '4.2'
+  - '4.3'
+  - '4.4'
+  - '4.5'
 id: KB261000005
 ---
 
@@ -45,12 +49,8 @@ You describe the sync with two resources:
 <!-- factory:auto:supported-versions BEGIN -->
 | Item | Version |
 |------|---------|
-| ACP | 4.1, 4.2, 4.3, 4.4 |
-| Architectures | amd64 (x86_64), arm64 |
-| Network | IPv4 |
-| External Secrets Operator (bundle) | v0.14.4 |
-| External Secrets Operator | 0.14.4 |
-| Upgrade from | 0.10.7 (amd64) |
+| Channel `stable-v2` (2.x line, recommended for new installs) | `v2.15.0` (ACP `4.2`, `4.3`, `4.4`, `4.5`, `amd64` / `arm64`, IPv4, API `external-secrets.io/v1`) |
+| Channel `alpha` / `stable` (0.14 line) | `v0.14.4` (ACP `4.1`, `4.2`, `4.3`, `4.4`, `4.5`, `amd64` / `arm64`, IPv4, API `external-secrets.io/v1beta1`) |
 | License | Apache-2.0 |
 <!-- factory:auto:supported-versions END -->
 
@@ -66,16 +66,15 @@ You describe the sync with two resources:
     --clusters="<target-cluster>"
   ```
 - `kubectl` configured against the target cluster.
-- **Only one ESO per cluster.** If the cluster already runs ESO 0.10.7 from the marketplace, do not
-  install a second copy — [upgrade it](#upgrade-from-0107) instead.
+- **Only one ESO per cluster.** Do not install a second copy alongside an existing External Secrets Operator installation. If upgrading from `0.14.4` to `2.15.0`, follow [How to Upgrade External Secrets Operator from 0.14.4 to 2.x](./How_to_Upgrade_External_Secrets_Operator_from_0.14_to_2.x.md) instead.
 
 ## Install the Operator
 
 1. In the ACP Console, go to **Administrator > Marketplace > OperatorHub**, select the target
    cluster, find **External Secrets Operator**, and click **Install**.
-2. Keep the default channel (`alpha`; `stable` carries the same version) and the **Cluster**
-   installation mode (all namespaces). For **Installation Location**, the suggested namespace is
-   **`external-secrets`**.
+2. Choose channel **`stable-v2`** for `2.15.0` (ACP `4.2–4.5`, recommended for new installs) or
+   `alpha` / `stable` if targeting `0.14.4` (ACP `4.1`), and keep the **Cluster** installation mode
+   (all namespaces). For **Installation Location**, the suggested namespace is **`external-secrets`**.
 3. Confirm the installation.
 
 Installing the Operator does not start ESO yet. ESO itself is deployed by an `OperatorConfig`
@@ -113,7 +112,8 @@ Always use the full name `operatorconfigs.operator.external-secrets.io`: other c
 
 Expected:
 
-- the entry `external-secrets-operator.v0.14.4` reaches phase `Succeeded`;
+- the installed CSV (`external-secrets-operator.v2.15.0` for `stable-v2`, or `v0.14.4` for
+  `alpha` / `stable`) reaches phase `Succeeded`;
 - the `OperatorConfig` reports `True`;
 - four Deployments are ready: the Operator (`external-secrets-operator-controller-manager`) and ESO
   itself (`cluster-external-secrets`, `cluster-external-secrets-webhook`,
@@ -185,8 +185,11 @@ subjects:
 
 ### 2. The store and the ExternalSecret
 
+> Examples below use `apiVersion: external-secrets.io/v1` (channel `stable-v2`, `2.15.0`). If
+> running `0.14.4` (`alpha` / `stable`), use `apiVersion: external-secrets.io/v1beta1`.
+
 ```yaml
-apiVersion: external-secrets.io/v1beta1
+apiVersion: external-secrets.io/v1
 kind: SecretStore
 metadata:
   name: source-namespace
@@ -205,7 +208,7 @@ spec:
         serviceAccount:
           name: eso-reader
 ---
-apiVersion: external-secrets.io/v1beta1
+apiVersion: external-secrets.io/v1
 kind: ExternalSecret
 metadata:
   name: db-credentials
@@ -288,7 +291,7 @@ metadata:
   name: eso-vault
   namespace: eso-demo
 ---
-apiVersion: external-secrets.io/v1beta1
+apiVersion: external-secrets.io/v1
 kind: SecretStore
 metadata:
   name: vault
@@ -306,7 +309,7 @@ spec:
           serviceAccountRef:
             name: eso-vault
 ---
-apiVersion: external-secrets.io/v1beta1
+apiVersion: external-secrets.io/v1
 kind: ExternalSecret
 metadata:
   name: app-db
@@ -336,60 +339,39 @@ If Vault later refuses ESO (for example the role is removed), the ExternalSecret
 `Ready=False` with reason `SecretSyncedError`, and the Kubernetes Secret **keeps its last value** —
 it is not emptied or deleted. It catches up once access is restored.
 
-## Upgrade from 0.10.7
+## Upgrades
 
-Clusters that installed **External Secrets Operator 0.10.7** from the marketplace upgrade in place:
-0.14.4 is published as the next version of the same marketplace entry, on both the `alpha` and
-`stable` channels.
+The `2.x` line (`v2.15.0`) is published in its own **`stable-v2`** channel, separate from `0.14.4`
+(`alpha` / `stable`). Clusters on `0.14.4` are **never** upgraded to `2.x` automatically because
+`2.x` drops `v1beta1` and removes `v1alpha1` on core resources (`SecretStore`, `ClusterSecretStore`,
+`ExternalSecret`, `ClusterExternalSecret`).
 
-- The existing `OperatorConfig` and every value set in it are kept; the new Operator takes over the
-  same ESO installation and upgrades it.
-- Existing `SecretStore`, `ClusterSecretStore` and `ExternalSecret` resources keep working, and the
-  Kubernetes Secrets they manage are **not deleted or emptied** during the upgrade.
-- The ESO Pods restart once.
+See [How to Upgrade External Secrets Operator from 0.14.4 to 2.x](./How_to_Upgrade_External_Secrets_Operator_from_0.14_to_2.x.md)
+for mandatory pre-flight checks, API version migration (`v1beta1` → `v1`), channel-switch steps,
+and post-upgrade validation.
 
-To upgrade:
-
-1. In the ACP Console, open **Administrator > Marketplace > OperatorHub**, select the cluster, open
-   **External Secrets Operator** and approve the pending upgrade to 0.14.4. Or, with `kubectl`, in the
-   namespace where 0.10.7 is installed:
-   ```bash
-   kubectl -n <operator-namespace> get installplan
-   kubectl -n <operator-namespace> patch installplan <name> --type merge -p '{"spec":{"approved":true}}'
-   ```
-2. Verify:
-   ```bash
-   kubectl -n <operator-namespace> get csv | grep external-secrets-operator
-   kubectl get externalsecrets -A
-   ```
-   Expected: `external-secrets-operator.v0.14.4` reaches `Succeeded`, the 0.10.7 entry is gone, and
-   the ExternalSecrets are still `SecretSynced`.
-
-### What changes for an upgraded cluster
-
-- **Four new resource types** are added: `ClusterGenerator`, `GeneratorState`, `Grafana` and
-  `QuayAccessToken` generators. The existing API versions do not change.
-- **The Operator's metrics endpoint moves** from plain HTTP on port `8080` to HTTPS on port `8443`,
-  with Kubernetes RBAC authorization. Update any scrape configuration that read the Operator's
-  metrics on `8080`. ESO's own metrics are unchanged.
-- **Malformed references behave as in 0.10.7**: a `SecretStore` or `ExternalSecret` with an invalid
-  reference is accepted, and reports the error in its status (`Ready=False`) when ESO processes it,
-  rather than being rejected when you create it.
+- **Upgrading from `0.10.7`**: direct upgrade continuity from `0.10.7` is retired and unverified;
+  fresh installations on `v2.15.0` (`stable-v2`) or `v0.14.4` (`alpha`) are supported.
 
 ## Known Limitations
 
 <!-- factory:auto:known-limitations BEGIN -->
 - **One ESO per cluster.** Create exactly one `OperatorConfig`, and do not install ESO from another
   source alongside this Operator.
-- **Upgrade from 0.10.7 is supported on amd64 only**, because 0.10.7 was published for amd64 only.
-  New installations work on both amd64 and arm64.
-- **0.14.4 is outside the upstream support window**: the ESO project maintains only its latest minor
-  release.
+- **Channel `stable-v2` (`2.15.0`) API changes**: `SecretStore`, `ClusterSecretStore`,
+  `ExternalSecret`, and `ClusterExternalSecret` serve **`external-secrets.io/v1` only**.
+  `v1beta1` is unserved (`served: false`) and `v1alpha1` is removed; manifests still using those
+  API versions fail to apply. (`PushSecret` and generators remain `v1alpha1`, and `PushSecret`
+  drops `template.engineVersion: v1`.)
+- **Upgrade `0.14.4` → `2.15.0` is opt-in and one-way**: downgrade/rollback is not supported after
+  migrating to `2.15.0`.
+- **Community support (S0)**: no CVE fix commitment for this package. Upstream maintains only its
+  latest minor release.
 - The **Bitwarden Secrets Manager** provider is not available: its SDK server component is disabled
   because its image is not part of the plugin.
-- Right after an install or upgrade, reading an `ExternalSecret` through the older `v1alpha1` API
-  can fail for a short time, until ESO's conversion webhook has its certificate. `v1beta1` is not
-  affected.
+- On `0.14.4` (`alpha` / `stable`), reading an `ExternalSecret` through `v1alpha1` immediately after
+  install may briefly fail until the conversion webhook certificate is ready (`v1beta1` is
+  unaffected).
 <!-- factory:auto:known-limitations END -->
 
 ## Uninstall
@@ -426,4 +408,4 @@ Yes: use a `ClusterSecretStore` instead of a `SecretStore`. It has the same `spe
 `ExternalSecret`s in any namespace reference it with `secretStoreRef.kind: ClusterSecretStore`.
 
 **Where is the full list of providers and options?**
-In the upstream documentation for this version: <https://external-secrets.io/v0.14.4/>.
+In the upstream documentation: <https://external-secrets.io/latest/> (or <https://external-secrets.io/v0.14.4/> for the `0.14` line).
