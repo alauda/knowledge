@@ -32,6 +32,8 @@ When the new machine keeps the old master IP, the path for a business cluster is
 
 The Global Cluster Master Node Reset and Replacement operation guide is validated for v3.18.x, v4.0.x, v4.1.x, and v4.2.x, not for v4.3.x; on 4.3 use it as a reference only after a test cluster has been through it. Keeping the IP is a precondition in both paths. Adding a spare node now so that it can take over a master role later is not possible, because the node role is chosen when the node joins and cannot be changed afterwards.
 
+If the replaced master also held the platform image registry's MinIO data, back up the MinIO registry directory before removing the node. Keep the replacement at the same IP so the existing cluster configuration can use it.
+
 ### Cause 2: After rejoin, nothing listens on 127.0.0.1:2379 because etcd-join did not finish
 
 The master was removed and added back. kube-apiserver is already generated and keeps exiting, and nothing listens on `127.0.0.1:2379`, so kube-apiserver cannot reach etcd. While the node was out, CoreDNS P99 latency on another master could stay high. The kubeadm etcd join phase did not run; `kubeadm join phase etcd-join --config=/etc/kubernetes/kubeadm-config.yaml --v=5` on the cleaned node completes it. This is not a WAL corruption and not a reason to delete `/var/lib/etcd`.
@@ -86,6 +88,20 @@ kubectl -n kube-system exec etcd-<healthy-node> -- etcdctl \
 ```
 
 Proceed to the next master only when that command reports every member healthy and the two OVN statuses match the new set. If the replacement uses a different IP, this procedure does not apply; update the VIP forwarding policy to the new IP before clients use it, and follow the platform procedure for replacing masters with new IPs.
+
+If the registry is not restored after the replacement, check its Pods and AppRelease. When the registry AppRelease is not synchronized or healthy, save it and trigger reconciliation with the following patch:
+
+> **Warning:** Patching `platform-registry` triggers a registry reconciliation and can interrupt image-registry access while its Pods recover. Do this only after the master replacement is complete and the registry Pods or AppRelease are abnormal. Save the AppRelease first; rollback is to reapply the saved YAML if the reconciliation must be undone.
+
+```bash
+kubectl get apprelease platform-registry -n cpaas-system -o yaml > /tmp/platform-registry.before.yaml
+kubectl get pod -A | grep registry
+kubectl get apprelease platform-registry -n cpaas-system
+kubectl patch apprelease platform-registry -n cpaas-system --type merge -p '{"spec":{"values":{"a":"b"}}}'
+kubectl get apprelease platform-registry -n cpaas-system -w
+```
+
+The AppRelease should return to `SYNC=Synced` and `HEALTH=Ready`, and the registry job should complete. If it does not, stop and investigate the AppRelease and registry Pods rather than repeating the patch.
 
 ### Cause 2: After rejoin, nothing listens on 127.0.0.1:2379 because etcd-join did not finish
 

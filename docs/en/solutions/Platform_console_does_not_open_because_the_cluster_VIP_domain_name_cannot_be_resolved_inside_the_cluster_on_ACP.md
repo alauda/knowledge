@@ -14,6 +14,8 @@ The ACP console cannot be opened, although every platform pod on the `global` cl
 
 The cluster's VIP (the cluster access address entered at installation) is a **domain name**, not an IP address.
 
+A related symptom is that multiple nodes become `NotReady` after the primary and standby clusters are configured with the same DNS name for their VIPs. The kubelet reaches port `6443`, but the name can resolve to the wrong VIP, so the certificate name and the API endpoint do not match.
+
 ## Root Cause
 
 When the cluster VIP is configured as a domain name, platform components inside the cluster must resolve that name to reach the cluster. Name resolution inside the cluster works as follows:
@@ -24,6 +26,10 @@ When the cluster VIP is configured as a domain name, platform components inside 
 If the DNS servers listed in the nodes' default `/etc/resolv.conf` cannot resolve the VIP domain name, and CoreDNS has no record for it, nothing inside the cluster can resolve the cluster address. The components keep running, but their requests to the cluster fail, so the console does not open.
 
 A browser on a workstation may still resolve the name (for example through a local hosts file or a different DNS server), which hides the problem from the outside.
+
+### Cause 2: the primary and standby VIPs share one DNS name
+
+The DNS name configured as a cluster VIP must resolve to the VIP of that cluster. If the primary and standby clusters use the same name, a node can resolve the API endpoint to the other cluster's VIP. Requests to `:6443` then present the wrong certificate name or reach the wrong API server, and kubelets can fail certificate validation and stop reporting Ready.
 
 ## Resolution
 
@@ -76,6 +82,31 @@ Make the VIP domain name resolvable inside the cluster, in one of two ways.
 
 3. Reload the console in the browser and confirm it opens.
 
+### Cause 2: the primary and standby VIPs share one DNS name
+
+1. Check the name from each affected cluster node. The result must be the VIP for that cluster, not the standby cluster's VIP:
+
+   ```bash
+   getent hosts <vip-domain>
+   nslookup <vip-domain>
+   ```
+
+2. Correct the DNS records so the name used by each cluster resolves only to that cluster's VIP. If both clusters need DNS names, use a distinct name for each cluster and configure each cluster's access address consistently.
+
+3. From a node in each cluster, verify that the intended API endpoint answers on `6443` and that its certificate is issued for the configured name:
+
+   ```bash
+   curl -k --max-time 5 https://<vip-domain>:6443/healthz
+   openssl s_client -connect <vip-domain>:6443 -servername <vip-domain> </dev/null 2>/dev/null \
+     | openssl x509 -noout -subject -issuer -dates
+   ```
+
+4. Check that the nodes return to `Ready`:
+
+   ```bash
+   kubectl get nodes
+   ```
+
 ## Diagnostic Steps
 
 1. Confirm that the cluster VIP is a domain name. Find the address the cluster was installed with, for example in the `server:` field of the kubeconfig used on the control plane nodes:
@@ -103,7 +134,14 @@ Make the VIP domain name resolvable inside the cluster, in one of two ways.
    curl -k -m 5 https://<vip-address>:6443/healthz
    ```
 
-5. Rule out a look-alike: if the VIP domain resolves inside Pods and the `tke-platform-api` log on `global` contains `x509` errors for `localhost:9443`, the console failure comes from an expired certificate held by a long-running `tke-platform-api`, not from DNS:
+5. For the shared-name symptom, resolve the VIP name from nodes belonging to both clusters. If both return one of the same VIP addresses, the DNS records do not distinguish the clusters:
+
+   ```bash
+   getent hosts <vip-domain>
+   curl -k --max-time 5 https://<vip-domain>:6443/healthz
+   ```
+
+6. Rule out a look-alike: if the VIP domain resolves inside Pods and the `tke-platform-api` log on `global` contains `x509` errors for `localhost:9443`, the console failure comes from an expired certificate held by a long-running `tke-platform-api`, not from DNS:
 
    ```bash
    kubectl -n cpaas-system logs deploy/tke-platform-api --tail=500 | grep -E 'localhost:9443|certificate has expired'

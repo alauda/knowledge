@@ -47,7 +47,28 @@ Other objects listed in the same alert follow their own renewal. For example, `a
 
 `node-local-certs-exporter` checks Kubernetes certificate expiry on the node and writes the result to ConfigMap `node-local-certs-<node>`. It builds a data key from the kubeconfig path and the context name, such as `root_.kube_config:<context>`. A ConfigMap key must match `[-._a-zA-Z0-9]+`, so a context name with a colon makes `cert-tool export` fail, and the Pod goes to `Error`. This is a known defect fixed in ACP 4.4. Replacing `/root/.kube/config` with `/etc/kubernetes/admin.conf` restores the Pod.
 
+### Cause 4: the certificate file is current but the node-local monitoring record is stale
+
+After `/root/.kube/config` is replaced with a future-dated certificate, a node-specific alert can remain because the node-local certificate record has not been refreshed. The affected record is stored in the node-specific ConfigMap `node-local-certs-<node>` in `cpaas-system`; removing its `cert-monitor.enhancer.cluster.alauda.io/check-time` annotation and restarting `enhancer-apiservice` and `enhancer-controller` refreshes the record.
+
 ## Resolution
+
+### Cause 4: the node certificate file is current but the monitoring record is stale
+
+When `/root/.kube/config` already contains a future-dated certificate but the node-specific certificate alert remains, refresh the node-local certificate record. First confirm that the file is current and identify the ConfigMap named `node-local-certs-<node>` in `cpaas-system`.
+
+> **Warning:** Restarting `enhancer-apiservice` and `enhancer-controller` pauses certificate monitoring and control reconciliation until the replacement Pods are Running. Do this only after the certificate in `/root/.kube/config` has been verified with `openssl` and the node-specific ConfigMap is the source of the stale record. The workloads recreate the Pods; there is no data rollback for the restart.
+
+```bash
+kubectl -n cpaas-system get cm | grep '^node-local-certs-'
+kubectl -n cpaas-system get cm node-local-certs-<node> -o yaml
+kubectl -n cpaas-system edit cm node-local-certs-<node>
+# Delete only this annotation from metadata.annotations:
+# cert-monitor.enhancer.cluster.alauda.io/check-time
+kubectl -n cpaas-system get pod | grep -E 'enhancer-apiservice|enhancer-controller'
+kubectl -n cpaas-system delete pod <enhancer-apiservice-pod> <enhancer-controller-pod>
+kubectl -n cpaas-system get pod | grep -E 'enhancer-apiservice|enhancer-controller'
+```
 
 ### Cause 1: the client certificate in /root/.kube/config is past notAfter
 
@@ -123,3 +144,4 @@ Other objects listed in the same alert follow their own renewal. For example, `a
    - `kubectl` fails with `You must be logged in to the server` and `/root/.kube/config` is past `notAfter`: Cause 1.
    - The alert names `/root/.kube/config` and the file still has fewer than 30 days left: Cause 2.
    - `node-local-certs-exporter` is `Error` with a `cert-tool export` key error: Cause 3.
+   - `/root/.kube/config` has a future `notAfter`, but the node-specific alert remains and `node-local-certs-<node>` contains `cert-monitor.enhancer.cluster.alauda.io/check-time`: Cause 4.
