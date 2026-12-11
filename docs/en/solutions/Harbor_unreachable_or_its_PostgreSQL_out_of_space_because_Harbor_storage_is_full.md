@@ -17,6 +17,8 @@ Image push to Harbor does not succeed, no image can be selected when an applicat
 - Harbor is unreachable. Redis writes fail, Redis keeps re-running leader election, and Harbor cannot connect to Redis. Every Harbor component can be Running while pushes fail, and a restart shows Redis cannot write.
 - An expansion of the Harbor PVC is rejected because the StorageClass does not support expansion. The PVC object can show a small requested size while the mount is already at 100 percent.
 - The PostgreSQL database used by Harbor has run out of storage.
+- The Harbor data directory uses Ceph, Ceph is nearly full, and image pushes fail because Harbor cannot write to its storage.
+- A Harbor PostgreSQL instance remains stuck after the storage issue is addressed; restarting the affected PostgreSQL Pods restores database service.
 - While the full volume is being fixed, Pods on one TopoLVM data node cannot create containers and their events repeat:
 
   ```text
@@ -61,6 +63,14 @@ When all Harbor components, PostgreSQL included, store their data on one TopoLVM
 ### Cause 3: corrupt containerd data on a TopoLVM data node blocks the recovery
 
 The containerd data on one node is corrupt: the snapshot metadata points to a parent snapshot that no longer exists. No Pod on that node can create a container, and every Pod there fails with `FailedCreatePodSandBox ... missing parent ... bucket: not found`, while Pods on other nodes start normally. When the node is a TopoLVM data node, its TopoLVM Pods (for example `topolvm-prepare-vg-<id>` in `nativestor-system`) cannot start either, TopoLVM stays abnormal on that node, and the expansion of a full Harbor PVC (Cause 2) has to wait. Resetting the containerd data on that node makes container creation work again. This is a container runtime fault on the node, not a Harbor fault.
+
+### Cause 4: Ceph backing Harbor storage is nearly full
+
+When Harbor stores its data on Ceph and the Ceph cluster is nearly full, Ceph cannot reliably process Harbor write requests. Image pushes fail even though the Harbor components appear to be running. Adding capacity to the Ceph OSDs and allowing the cluster to rebalance restores storage capacity.
+
+### Cause 5: a Harbor PostgreSQL Pod is stuck after storage pressure
+
+After Ceph capacity is restored, a Harbor PostgreSQL Pod can remain stuck and Harbor writes can still fail. Restarting the affected PostgreSQL Pods, including the current leader when the PostgreSQL deployment uses a leader/standby pair, restores the database service. Confirm the Ceph cluster is healthy enough to accept writes before restarting database Pods.
 
 ## Resolution
 
@@ -182,6 +192,43 @@ The containerd data on one node is corrupt: the snapshot metadata points to a pa
 
    The Pods on the node, including the TopoLVM Pods, reach Running with no new `FailedCreatePodSandBox` events. Then expand the full Harbor PVC (Cause 2). Remove the saved `/var/lib/containerd.bak-<date>` directory only after the node has run normally for a while; that removal cannot be undone.
 
+### Cause 4
+
+1. Confirm that Harbor uses Ceph and that Ceph is near full:
+
+   ```bash
+   kubectl -n <harbor-namespace> get pvc -o wide
+   kubectl -n rook-ceph exec deploy/rook-ceph-tools -- ceph -s
+   ```
+
+   A nearly full Ceph cluster together with failed Harbor writes selects this cause.
+
+2. Add a disk to an appropriate Ceph node and add it to the Ceph cluster according to the storage administrator's procedure. Allow the OSDs to rebalance, then confirm that `ceph -s` reports available capacity and no storage-full condition.
+
+   > **Warning:** Adding or removing storage changes data placement and starts Ceph recovery or backfill. Perform it only when the new disk and its node have been validated by the storage administrator. Save the current Ceph and node configuration first. Rollback: stop the storage change and follow the storage administrator's procedure to remove the newly added OSD only if Ceph reports it safe; never remove a disk that contains active OSD data.
+
+3. Retry the image push only after Ceph reports sufficient available space.
+
+### Cause 5
+
+1. Confirm that Ceph has recovered enough for database writes, then identify the Harbor PostgreSQL Pods and their roles:
+
+   ```bash
+   kubectl -n <postgresql-namespace> get pods -o wide
+   kubectl -n <postgresql-namespace> logs <postgresql-pod> --tail=100
+   ```
+
+2. Restart the affected PostgreSQL Pod. If the PostgreSQL installation uses a leader/standby pair, restart the other affected Pod after the first has returned to `Running` and the database operator reports it healthy.
+
+   > **Warning:** Restarting a PostgreSQL Pod interrupts database connections and can temporarily make Harbor unavailable. Do this only when the Ceph write condition is resolved and the affected PostgreSQL Pod is confirmed stuck. Verify that a healthy standby or recovery path exists before restarting the current leader. Rollback: do not repeatedly restart Pods; if the replacement does not become healthy, stop and restore the database service using its operator's documented recovery procedure.
+
+   ```bash
+   kubectl -n <postgresql-namespace> delete pod <postgresql-pod>
+   kubectl -n <postgresql-namespace> get pods -w
+   ```
+
+3. Verify that the PostgreSQL Pods are healthy and retry the Harbor image push.
+
 ## Diagnostic Steps
 
 Read the StorageClass of the full volume first: NFS is Cause 1, TopoLVM is Cause 2.
@@ -199,4 +246,6 @@ kubectl get sc <storageclass-name> -o jsonpath='{.provisioner}{" "}{.allowVolume
 | Redis write failures or repeated leader election, `MISCONF ... not able to persist on disk` in core, NFS export at 100 percent; or a PVC expand rejected on an NFS class | Cause 1: on NFS, `df -h <export-path>` on the server is the reading that matters, not the PVC capacity |
 | `df` in the PostgreSQL Pod full on a TopoLVM PVC | Cause 2: the PVC size is the ceiling, expand it |
 | Pods on one node fail with `FailedCreatePodSandBox ... missing parent ... bucket: not found` | Cause 3: fix the node before expanding |
+| `ceph -s` reports near-full capacity or a storage-full condition while Harbor image pushes fail | Cause 4: add Ceph capacity and wait for recovery or rebalance |
+| Ceph has recovered, but a Harbor PostgreSQL Pod remains stuck and database writes do not recover | Cause 5: restart the affected PostgreSQL Pod or Pods after confirming a safe recovery path |
 | `too many clients already` or `wal_keep_segments` in the database log | [Harbor PostgreSQL rejects sessions with too many clients already (SQLSTATE 53300)](Harbor_PostgreSQL_rejects_sessions_with_too_many_clients_already_SQLSTATE_53300.md) or [Harbor PostgreSQL database Pod never starts after an operator upgrade, with transparent huge pages, low CPU, or on NFS](Harbor_PostgreSQL_database_Pod_never_starts_after_an_operator_upgrade_with_transparent_huge_pages_low_CPU_or_on_NFS.md) |

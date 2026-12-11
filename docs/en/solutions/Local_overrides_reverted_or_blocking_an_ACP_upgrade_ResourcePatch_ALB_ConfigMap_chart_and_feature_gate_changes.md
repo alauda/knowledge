@@ -58,7 +58,7 @@ After a business cluster that uses Service Mesh is upgraded, new microservice Po
 
 `FailedToRetrieveImagePullSecret: Unable to retrieve some image pull secrets (global-registry-auth); attempting to pull the image may not succeed`
 
-`IstioOperator` and the injector ConfigMap `istio-sidecar-injector-1-20` list `imagePullSecrets: global-registry-auth`. Since the 3.16 injection change, that name is added to the `istio-proxy` injection. The Secret does not exist in the business namespace, so every injection logs the warning.
+`IstioOperator` and the injector ConfigMap `istio-sidecar-injector-1-20` list `imagePullSecrets: global-registry-auth`. Since the 3.16 injection change, that name is added to the `istio-proxy` injection. The Secret does not exist in the business namespace, so every injection logs the warning. An upgrade from ACP 3.14 to 3.18 can remove the default `global-registry-auth` Secret while leaving this reference in the ServiceMesh configuration.
 
 ### Cause 6: ALB is not enabled after the upgrade to 4.3
 
@@ -144,7 +144,7 @@ Put every intentional difference into Helm values and change it through those va
 
 ### Cause 5: FailedToRetrieveImagePullSecret global-registry-auth
 
-Confirm the Secret is absent, then remove `global-registry-auth` from the ServiceMesh configuration (`IstioOperator` at `spec.values.global.imagePullSecrets`) and from the injector ConfigMap that still lists it. Creating the missing Secret is not the fix.
+Confirm the Secret is absent, then remove `global-registry-auth` from the ServiceMesh configuration (`IstioOperator` at `spec.values.global.imagePullSecrets`) and from the injector ConfigMap that still lists it. Creating the missing Secret is not the fix. The ServiceMesh resource on the global cluster identifies a particular business cluster; changing that resource affects only that target business cluster, not every regional cluster.
 
 ```bash
 kubectl get secret global-registry-auth -n <business-namespace>
@@ -158,6 +158,8 @@ kubectl get configmap -A | grep istio-sidecar-injector
 ```bash
 kubectl -n <business-namespace> rollout restart deploy <deploy-name>
 ```
+
+Restart the affected Pods manually after the configuration is corrected; changing the ServiceMesh resource does not restart them automatically.
 
 ### Cause 6: ALB is not enabled after the upgrade to 4.3
 
