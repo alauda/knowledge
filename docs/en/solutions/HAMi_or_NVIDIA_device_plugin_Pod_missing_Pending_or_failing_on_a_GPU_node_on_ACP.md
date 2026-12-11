@@ -35,9 +35,9 @@ After `gpu-device-plugin` is upgraded to 4.0.11, the device-plugin Pod is not cr
 
 An Exclusive node-isolation policy (`NodeGroup`, `security.alauda.io/v1beta1`) taints its nodes `nodeGroup=<policy-name>:NoSchedule`. This is expected: Pods of other projects cannot land there. The HAMi device-plugin DaemonSet has no toleration for that taint, so it cannot land there either, and the node stops advertising GPU resources. This is a product limitation; adding a matching toleration to the device-plugin DaemonSet restores GPU registration. A toleration setting in the plugin itself was planned for HAMi 2.9.1.
 
-### Cause 3: The NVIDIA driver is not installed on the node, so HAMi cannot start there
+### Cause 3: The NVIDIA driver or NVIDIA container runtime is missing on the node, so HAMi cannot start there
 
-New Pods cannot start on a GPU node that has no GPU driver installed. HAMi does not run on that node because the driver is missing. After the driver is installed, HAMi comes up and new Pods start.
+New Pods cannot start on a GPU node that has no NVIDIA driver installed. HAMi does not run on that node because the driver is missing. A node used by HAMi also needs the NVIDIA container runtime; if `/usr/bin/nvidia-container-runtime` is absent, GPU containers cannot be started. After the required driver and runtime are installed, HAMi comes up on the node and new Pods can start.
 
 ### Cause 4: nvidia-device-plugin keeps alerting on a node with a broken driver that still has nvidia-device-enable=pgpu
 
@@ -86,7 +86,7 @@ If `tolerations` is absent, the `/-` path fails; add a `tolerations` array with 
 
 ### Cause 3: The NVIDIA driver is not installed on the node, so HAMi cannot start there
 
-Use this only when the HAMi device-plugin Pod is not running on the node and `nvidia-smi` on that node is `command not found`, or no NVIDIA kernel module is loaded. Install the NVIDIA GPU driver on the node, following the platform GPU driver installation documentation for a driver version your HAMi build supports. HAMi starts on the node afterwards without any other change.
+Use this only when the HAMi device-plugin Pod is not running on the node and `nvidia-smi` on that node is `command not found`, no NVIDIA kernel module is loaded, or `/usr/bin/nvidia-container-runtime` is absent. Install the NVIDIA GPU driver and NVIDIA container runtime on the node, following the platform GPU driver installation documentation for versions your HAMi build supports. HAMi starts on the node afterwards without any other change.
 
 > **Warning:** Installing a GPU driver loads kernel modules and often needs a node reboot. The drain below evicts every non-DaemonSet Pod on the node and deletes their `emptyDir` data, and GPU workloads on that node stop until it is back. Only on a node where the driver is confirmed absent, in a maintenance window. Rollback is `kubectl uncordon <node>` for the drain, and removing the driver package with the package manager that installed it.
 
@@ -130,11 +130,12 @@ kubectl get nodegroups.security.alauda.io
 kubectl describe node <node> | grep -A3 Taints
 ```
 
-3. On the node, check the driver. `command not found` or no `nvidia` module is Cause 3. A driver that is installed but `nvidia-smi` prints nothing is Cause 4.
+3. On the node, check the driver and container runtime. `command not found`, no `nvidia` module, or a missing `/usr/bin/nvidia-container-runtime` is Cause 3. A driver that is installed but `nvidia-smi` prints nothing is Cause 4.
 
 ```bash
 nvidia-smi
 lsmod | grep -i nvidia
+test -x /usr/bin/nvidia-container-runtime && echo available || echo missing
 ```
 
 4. If there is no device-plugin DaemonSet at all, or a GPU plugin `minfo` is listed at a pre-upgrade version, see the related upgrade article.

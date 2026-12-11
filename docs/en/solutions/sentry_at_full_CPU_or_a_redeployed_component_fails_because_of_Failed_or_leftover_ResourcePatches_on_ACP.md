@@ -63,6 +63,10 @@ Its `spec.jsonPatch` removes entries from `/spec/template/spec/volumes` by index
 
 The validation runs on the result of the patch, not on the live object. Because the patch is never applied, the running DaemonSet and its Pods still have `node-exporter-config` and `node-exporter-cert`, and node-exporter keeps working; this is why the volume appears to be present.
 
+### Cause 5: A GPU workload is affected by leftover ResourcePatches for deleted HAMi components
+
+A GPU-enabled application can fail to start when ResourcePatch records for deleted `hami-scheduler`, `hami-device-plugin`, or `hami-device-plugin-monitor` resources remain in the cluster. The `hami-scheduler` logs can also show permission errors while listing cluster-scoped resources. In the confirmed failure, removing the stale RPCH records allowed the application to start normally.
+
 ## Resolution
 
 ### Cause 1: One sentry Pod at 100% CPU because Failed ResourcePatches are retried in a tight loop
@@ -172,6 +176,27 @@ kubectl get csv -n cpaas-logging | grep -i clickhouse
 
 4. If a customization is still needed, make it again against the current DaemonSet. Do not reapply the old patch: a change that removes a volume must also remove every `volumeMounts` entry that uses it.
 
+### Cause 5: A GPU workload is affected by leftover ResourcePatches for deleted HAMi components
+
+1. List RPCH records and back up the records associated with the deleted HAMi components. Also inspect the scheduler logs for permission errors before changing anything:
+
+   ```bash
+   kubectl get rpch -A | grep -E 'hami-scheduler|hami-device-plugin|hami-device-plugin-monitor'
+   kubectl -n kube-system logs <hami-scheduler-pod> --tail=300 | grep -E 'cannot (list|watch)|forbidden'
+   mkdir -p "$HOME/rpch-backup"
+   kubectl get rpch -A -o yaml > "$HOME/rpch-backup/hami-rpch.yaml"
+   ```
+
+2. Confirm that the listed RPCH records belong to deleted HAMi resources and that the GPU workload fails while those records remain.
+
+   > **Warning:** Deleting RPCH records removes the customizations they contain. Only delete records confirmed to belong to deleted HAMi resources and after the backup is written. Existing workloads may be reconciled when the records are removed. Rollback is `kubectl apply -f "$HOME/rpch-backup/hami-rpch.yaml"` after removing server-managed metadata if needed.
+
+   ```bash
+   kubectl delete rpch <hami-rpch-name> -n <namespace>
+   ```
+
+3. Check the GPU workload again and confirm that it starts. Do not delete unrelated RPCH records.
+
 ## Diagnostic Steps
 
 ```bash
@@ -186,4 +211,5 @@ kubectl -n cpaas-system logs <sentry-pod> --tail=300 | grep -E 'ResourcePatch|in
 - A stuck cert-manager upgrade with `jetstack/...` images: Cause 2.
 - A redeployed ClickHouse plugin or OLM registry failing while an old ResourcePatch for it exists: Cause 3.
 - A `Failed` ResourcePatch whose message is `is invalid` with `volumeMounts[...].name: Not found`, while the live object still has those volumes and its Pods are Ready: Cause 4.
+- RPCH records refer to deleted HAMi components, the GPU workload fails, and `hami-scheduler` logs show permission errors: Cause 5.
 - `sentry` restarting with `OOMKilled`: see the related article on stuck installs and uninstalls.
