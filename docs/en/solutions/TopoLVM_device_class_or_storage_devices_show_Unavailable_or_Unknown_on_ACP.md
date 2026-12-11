@@ -35,11 +35,15 @@ The `topolvm-operator` log repeats:
 topolvm-controller: failed to reconcile failed to reconcile cluster "topolvm": cluster is not health should requene
 ```
 
-and the `topolvm-prepare-vg-<hash>` Job is removed and recreated in a loop. In `topolvmcluster/topolvm` status the device has a `serial` and `state: Offline`, and its class is `state: UnReady`. On the node, `udevadm info /dev/<disk>` reports `ID_SERIAL=<serial>_1`, while `status.json` in the node's lvmd ConfigMap holds the same serial without the `_1` suffix. Because the stored serial does not match, TopoLVM treats the disk as gone.
+and the `topolvm-prepare-vg-<hash>` Job is removed and recreated in a loop. In `topolvmcluster/topolvm` status the device has a `serial` and `state: Offline`, and its class is `state: UnReady`. On the node, `udevadm info /dev/<disk>` reports `ID_SERIAL=<serial>_1`, while `status.json` in the node's lvmd ConfigMap holds the same serial without the `_1` suffix. A stale serial in `TopolvmCluster.status` can cause the same result. Because the stored serial does not match, TopoLVM treats the disk as gone.
 
 ### Cause 3: the device class shows unavailable, and restarting the operator and the controller clears it
 
 The device class is unavailable, none of the shapes above or in the related article matches (names agree, logical volumes intact, serials match, the class is still in the spec), and restarting `topolvm-operator` and `topolvm-controller` brings the class back. The underlying reason for this shape is not known.
+
+### Cause 4: a removed node remains in TopolvmCluster status
+
+A node that was removed from TopoLVM can remain in `TopolvmCluster.status.nodeStorageState`. An entry with an empty `node` and `phase: Unknown`, or a status entry for a node that no longer exists, can keep an unavailable device or an old `topolvm-prepare-vg` Job visible. This is stale resource status, not a device that should be wiped.
 
 ## Resolution
 
@@ -94,22 +98,25 @@ When PVCs mount and capacity is displayed while the node is still `Unknown`, sto
 udevadm info --query=property --name=/dev/<disk> | grep '^ID_SERIAL='
 kubectl -n nativestor-system get cm -o name | grep -i lvm
 kubectl -n nativestor-system get cm <lvmd-configmap> -o jsonpath='{.data.status\.json}{"\n"}'
+kubectl -n nativestor-system get topolvmcluster topolvm -o jsonpath='{.status.nodeStorageState}' | jq .
 ```
 
 > **Warning:** Scaling `topolvm-operator` to 0 pauses reconciliation for every TopoLVM node, and a wrong serial keeps the device Offline. Existing mounts keep working. Precondition: the udev `ID_SERIAL` and the stored serial differ for this device (for example only the `_1` suffix is missing), and the ConfigMap is saved. Rollback: apply the saved ConfigMap while the operator is still at 0, then scale it back to 1.
 
-2. Stop the operator, set the device's serial in `status.json` to the exact `ID_SERIAL` value udev printed, then start the operator:
+2. Stop the operator, set the device's serial in `status.json` and the corresponding `TopolvmCluster.status` entry to the exact `ID_SERIAL` value udev printed, then start the operator:
 
 ```bash
 kubectl -n nativestor-system get cm <lvmd-configmap> -o yaml > /tmp/lvmd-configmap.before.yaml
+kubectl -n nativestor-system get topolvmcluster topolvm -o yaml > /tmp/topolvmcluster.before.yaml
 kubectl -n nativestor-system scale deployment topolvm-operator --replicas=0
 kubectl -n nativestor-system edit cm <lvmd-configmap>
+kubectl edit --subresource=status -n nativestor-system topolvmcluster topolvm
 kubectl -n nativestor-system scale deployment topolvm-operator --replicas=1
 ```
 
 If OLM sets the operator back to 1 replica during the edit, stop it from the CSV as in Cause 1.
 
-3. The ConfigMap then shows the device `Online` and the class `Ready`, and `topolvmcluster` shows the disk online. If the console still shows the devices unavailable after the serial is corrected, contact support with the operator log and the ConfigMap; an additional fix was needed for the console to show the device classes as healthy (`健康`) and available (`可用`).
+3. Wait for `discover-device` to scan the node again. The ConfigMap and `topolvmcluster` status should then show the disk `Online` and the class `Ready`. If the console still shows the device unavailable after the serial is corrected, contact support with the operator log and the ConfigMap; an additional fix may be needed for the console to show the device classes as healthy (`健康`) and available (`可用`).
 
 ### Cause 3: the device class shows unavailable, and restarting the operator and the controller clears it
 
@@ -134,6 +141,51 @@ kubectl -n nativestor-system get pods -o wide
 
 Every node then shows a normal status (`正常`), and the device class shows available (`可用`) with its usage. If it becomes unavailable again, collect the prepare pod logs before restarting a second time. A `topolvm-prepare-vg` pod that stays `Pending` for a node that has already left the cluster is a different problem (stale node status).
 
+### Cause 4: a removed node remains in TopolvmCluster status
+
+1. Back up the object and confirm that the entry is stale. Compare `status.nodeStorageState` with the current Node list; do not continue if the node or any of its disks is still in use:
+
+```bash
+kubectl -n nativestor-system get topolvmclusters.topolvm.cybozu.com topolvm -o yaml > /tmp/topolvmcluster.before.yaml
+kubectl -n nativestor-system get topolvmclusters.topolvm.cybozu.com topolvm -o jsonpath='{.status.nodeStorageState}' | jq .
+kubectl get node -o name
+kubectl -n nativestor-system get job,pod -o wide | grep topolvm
+```
+
+2. If the stale node is also present under `spec.storage.deviceClasses`, save the object and remove only that node entry. Do not delete the whole `TopolvmCluster`.
+
+> **Warning:** Editing `spec.storage.deviceClasses` removes the node from TopoLVM reconciliation. Precondition: the node has been removed from the cluster and no PVC or logical volume still depends on it. Rollback: restore `/tmp/topolvmcluster.before.yaml` while the operator is stopped.
+
+```bash
+kubectl -n nativestor-system scale deployment topolvm-operator --replicas=0
+kubectl -n nativestor-system edit topolvmclusters.topolvm.cybozu.com topolvm
+```
+
+3. Edit the status subresource and delete only the stale `status.nodeStorageState` item. For an empty record, this is the item whose `node` is empty and whose `phase` is `Unknown`; for a removed node, delete only that node's item.
+
+> **Warning:** Changing the status subresource removes the displayed state for the selected node; it does not recover data from a failed disk. Precondition: the node and its storage have been confirmed removed or no longer used. Rollback: restore the saved object while the operator is stopped.
+
+```bash
+kubectl edit --subresource=status -n nativestor-system topolvmcluster topolvm
+```
+
+> **Warning:** Starting the operator resumes reconciliation for every TopoLVM node. Precondition: the stale spec and status entries have been removed and the saved object is available for rollback. Rollback: scale the operator back to 0 and restore the saved object while it is stopped.
+
+4. Start the operator and verify that the stale entry is gone:
+
+```bash
+kubectl -n nativestor-system scale deployment topolvm-operator --replicas=1
+kubectl -n nativestor-system get topolvmcluster topolvm -o jsonpath='{.status.nodeStorageState}' | jq .
+```
+
+5. If a Job is still owned by the removed node, delete only that `topolvm-prepare-vg` Job after confirming it is not for a live node:
+
+> **Warning:** Deleting the Job removes the current preparation attempt; the operator may recreate a Job for a live device. Precondition: the Job belongs to the confirmed removed node or empty stale status entry. Rollback: none; the operator recreates a valid Job when a valid device is configured.
+
+```bash
+kubectl -n nativestor-system delete job <topolvm-prepare-vg-job>
+```
+
 ## Diagnostic Steps
 
 ```bash
@@ -155,4 +207,5 @@ udevadm info --query=property --name=/dev/<disk> | grep '^ID_SERIAL='
 - `Unknown` after a reboot, a device class someone deleted from the spec, and `lvs` still showing data: Cause 1.
 - Devices `Offline`, the operator repeating `cluster is not health should requene`, and a serial in `status.json` that lacks the suffix `udevadm info` shows: Cause 2.
 - Unavailable with none of the above, and with volume group names that match: Cause 3.
+- An empty `status.nodeStorageState.node` with `phase: Unknown`, or a status entry for a Node that no longer exists, with an old prepare Job: Cause 4.
 - `lvmd` exiting with `should have at least one device-class` or `Error: not found`: see Related articles.

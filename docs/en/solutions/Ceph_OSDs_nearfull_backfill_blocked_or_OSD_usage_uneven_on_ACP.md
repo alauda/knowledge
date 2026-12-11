@@ -61,6 +61,10 @@ Error EINVAL: invalid command
 
 The bucket exists, but later S3 calls (for example setting a public-read policy or CORS rules) fail with `Unable to execute HTTP request: Read timed out`. Ceph usage had reached the configured storage limit. It is not a bad access key.
 
+### Cause 8: pool capacity is not visible until recovery and backfill finish after an OSD is added
+
+After disks are added to a device class, the OSD count and raw capacity can increase while the storage pool's reported total capacity remains unchanged. Ceph first remaps and recovers misplaced objects onto the new OSDs. Until that work finishes, the pool's usable capacity figures and related alerts may not reflect the final distribution. `ceph -s` shows remapped or backfill states, and the recovery counters show misplaced objects.
+
 ## Resolution
 
 Save the current values before changing anything:
@@ -203,6 +207,18 @@ When `ceph osd df` shows the OSD well below the danger line and backfill is fini
 
 Confirm that usage is at the configured limit (`ceph df`, `ceph health detail`). Raising the limit temporarily restores service; then add disks and clean up business data so usage stays below it. An `InvalidAccessKeyId` error is a credentials problem, not this cause.
 
+### Cause 8: pool capacity is not visible until recovery and backfill finish after an OSD is added
+
+1. Allow the recovery and backfill work to finish, then check the pool and device-class capacity again:
+
+```bash
+kubectl -n rook-ceph exec deploy/rook-ceph-tools -- ceph -s
+kubectl -n rook-ceph exec deploy/rook-ceph-tools -- ceph df
+kubectl -n rook-ceph exec deploy/rook-ceph-tools -- ceph osd df tree
+```
+
+2. If client read or write latency is already high, do not increase recovery or backfill concurrency. Let the rebalance continue at its current rate. Capacity is reported after the misplaced objects have been recovered and the PGs return to a stable state.
+
 ## Diagnostic Steps
 
 ```bash
@@ -221,3 +237,4 @@ Read `%USE` and `VAR` per device class; a low overall `%RAW USED` does not rule 
 - `nearfull osd` / `pools nearfull` with spare disks not yet in the device class: Cause 5.
 - One small OSD near full, large OSDs nearly empty, or `Invalid command: 2.0 not in range [0.0, 1.0]`: Cause 6.
 - S3 `Read timed out` after the bucket was found, with usage at the limit: Cause 7.
+- OSD and raw capacity increased, while `ceph -s` shows misplaced objects or `active+remapped+backfill_wait` / `active+remapped+backfilling` PGs: Cause 8; wait for recovery before judging the pool capacity.
