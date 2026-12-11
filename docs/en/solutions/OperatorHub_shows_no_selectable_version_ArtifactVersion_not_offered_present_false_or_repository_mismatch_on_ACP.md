@@ -60,6 +60,10 @@ A new version was pushed, the Artifact shows `availableArtifactVersion: 0` with 
 - OpenTelemetry: the bundle was renamed from `otel-operator-bundle` to `opentelemetry-operator-bundle`. The Artifact `operatorhub-opentelemetry-operator` still has `repository: asm/otel-operator-bundle` (annotation `static-version: v4.0.6`), while the new bundle `v4.0.15` is stored under `asm/opentelemetry-operator-bundle`. An older `violet` does not update the repository value of an existing Artifact. Deleting the ArtifactVersion and pushing again with the same `violet` does not help.
 - connectors-operator: after the `v1.14` push, `kubectl get packagemanifest -n cpaas-system connectors-operator -o yaml` shows catalog `platform` with `currentCSV: connectors-operator.v1.12.0` only, and the `repository` of `operatorhub-connectors-operator` is not `alauda-connectors/connectors-operator-bundle`.
 
+### Cause 4: DevOps Tool Operator is not an OperatorHub entry
+
+The DevOps Tool Operator package can exist without a CSV and is not displayed as a selectable package in OperatorHub. A successful package push therefore does not imply that a CSV or an OperatorHub card will be created for this package. The package and its managed instance are upgraded from the Operator page instead.
+
 ## Resolution
 
 ### Cause 1: artifact exists but no version is offered, availableArtifactVersion stays 0
@@ -154,6 +158,12 @@ A new version was pushed, the Artifact shows `availableArtifactVersion: 0` with 
    kubectl get packagemanifest -n cpaas-system <package> -o jsonpath='{range .status.channels[*]}{.name}{" -> "}{.currentCSV}{"\n"}{end}'
    ```
 
+### Cause 4: DevOps Tool Operator is not an OperatorHub entry
+
+1. Do not use the absence of a CSV or an OperatorHub card as the failure test for the DevOps Tool Operator. Confirm that the package exists, then open its Operator page.
+2. Select **Upgrade** on the Operator page. The managed instance is upgraded together with the Operator.
+3. Verify the managed instance after the upgrade. A future ACP major-version migration is a separate procedure; do not infer it from the absence of an OperatorHub entry.
+
 ## Diagnostic Steps
 
 ```bash
@@ -168,3 +178,4 @@ kubectl -n cpaas-system logs <packageserver-pod> --tail=300
 - `availableArtifactVersion: 0` with an Artifact `repository` that differs from the pushed bundle repository: Cause 3.
 - A Kafka 2.x operator that stays not listed after upload, with an artifact named `kafka-operator-2x` without the `operatorhub-` prefix: see "No Kafka in Data Services, or Alauda Build of Kafka 2 unpublished or failing to deploy on ACP".
 - `violet` printed `artifactversion ... already exist, skip it`, or the ArtifactVersion is `Failed` with a bundle pull error: see "violet push fails to parse a package, or a new operator version is skipped or missing on ACP".
+- The DevOps Tool Operator package exists, has no CSV, and is absent from OperatorHub: Cause 4; upgrade it from the Operator page.

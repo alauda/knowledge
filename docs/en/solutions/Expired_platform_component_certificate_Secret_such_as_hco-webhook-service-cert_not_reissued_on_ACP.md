@@ -38,6 +38,10 @@ The Argo CD GitOps certificates behave the same way: `argocd-gitops-tls` (issuer
 
 `packageserver-service-cert` is owned by `olm-operator`, which normally rotates it about one day before expiry, so the 30-day alert fires first (see "Operator service certificates such as packageserver-service-cert about to expire or not renewed on ACP"). When the renewal is wanted now, or the rotation did not happen, backing up and deleting the Secret on the cluster the alert names makes the platform create a new certificate automatically.
 
+### Cause 3: the PXC Operator Certificate resource is expired
+
+The `pxc-operator-operator-service-cert` certificate resource can remain after the PXC Operator is no longer installed. The certificate is owned by cert-manager and can be expired even when no PXC Operator CSV, Subscription, Deployment, or webhook configuration remains. Deleting the Secret alone does not remove the expired `Certificate` resource or clear the displayed state. Deleting the expired `Certificate` resource causes cert-manager to generate a new key and `CertificateRequest` when the owning certificate configuration is still present.
+
 ## Resolution
 
 ### Cause 1: hco-webhook-service-cert or another component Secret is already expired and was not reissued
@@ -98,6 +102,34 @@ The Argo CD GitOps certificates behave the same way: `argocd-gitops-tls` (issuer
 
    If the certificate page or inspection still shows the old date, use the `courier` step in "Operator service certificates such as packageserver-service-cert about to expire or not renewed on ACP".
 
+### Cause 3: the PXC Operator Certificate resource is expired
+
+1. Confirm that the PXC certificate is expired and check whether old PXC resources remain:
+
+   ```bash
+   kubectl get certificate -A | grep pxc-operator-operator-service-cert
+   kubectl get secret -A | grep pxc-operator-operator-service-cert
+   kubectl get perconaxtradbcluster -A
+   kubectl get csv -A | grep -i pxc
+   kubectl get subscription -A | grep -i pxc
+   kubectl get deploy -A | grep -i pxc-operator
+   kubectl get validatingwebhookconfiguration,mutatingwebhookconfiguration | grep -i pxc
+   ```
+
+   Use the namespace shown by the first command. Continue only when the certificate resource is the expired object and the PXC Operator resources have been removed or are known to be unused.
+
+2. Delete the expired `Certificate` resource, not only its Secret:
+
+   > **Warning:** Deleting the `Certificate` can remove the certificate configuration that would otherwise recreate the service certificate. Do this only when the named `pxc-operator-operator-service-cert` Certificate is expired and the PXC Operator is no longer used. Save the Certificate first. Rollback: apply the saved Certificate YAML if the resource is needed; do not delete a replacement Secret by analogy.
+
+   ```bash
+   kubectl -n <namespace> get certificate pxc-operator-operator-service-cert -o yaml \
+     > "$HOME/pxc-operator-operator-service-cert.yaml"
+   kubectl delete certificate -n <namespace> pxc-operator-operator-service-cert
+   ```
+
+3. Check that the expired certificate resource is gone and that no active PXC component still depends on it. If the PXC Operator is still required, restore the Certificate and use the operator's supported certificate re-issuance procedure instead.
+
 ## Diagnostic Steps
 
 1. Read the alert's cluster, namespace, and certificate name. When the alert does not name the certificate, the legend at the bottom of the alert monitoring detail panel lists each alerting series with `name` and `secret_namespace`. Print `tls.crt` on that cluster; a long-lived `ca.crt` in the same Secret is not what the alert counts.
@@ -117,5 +149,6 @@ The Argo CD GitOps certificates behave the same way: `argocd-gitops-tls` (issuer
 
    - `hco-webhook-service-cert`, `argocd-gitops-tls`, `argocd-gitops-ca`, or another platform component Secret already past `notAfter`: Cause 1.
    - `packageserver-service-cert` about to expire, and it has to be renewed now: Cause 2.
+   - An expired `pxc-operator-operator-service-cert` Certificate with no active PXC Operator resources: Cause 3.
    - About 30 days left on a `*-serving-cert` or an Istio CA name: "Platform certificate expiry alert for a cert-manager serving certificate that renews by itself on ACP".
    - A Secret that belongs to a separately deployed application (for example `sentry-nginx-tls` in a `sentry-<suffix>` namespace): renewed by the application owner, not by the platform.

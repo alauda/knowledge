@@ -24,6 +24,16 @@ The platform supports two backup methods:
 - **PVC-based backup.** Files are copied to a `PersistentVolumeClaim` and managed alongside the source instance.
 - **S3-based backup.** Files are uploaded to an external S3-compatible object store managed by the platform Backup Center.
 
+## Backup Storage Requirements on ACP 4.1
+
+For Redis backup-to-PVC, the storage backend must support both node migration and the `ReadWriteMany` access mode. File or distributed storage such as NFS or Ceph is suitable. TopoLVM is node-local and does not support this PVC backup requirement. An S3-compatible object store, such as MinIO, can be used instead of a backup PVC.
+
+The storage choice for the Redis data PVC is independent of the storage choice for backups: TopoLVM can be used for the data volume, but not for a backup PVC that requires `ReadWriteMany` and node migration.
+
+## Redis 5.0 to 6.0 Upgrade Recovery
+
+A Redis 5.0 to 6.0 upgrade does not support direct rollback to the previous version. Create a backup before the upgrade and use that backup as the recovery mechanism if the upgrade fails. Restoring the backup creates a new Redis instance; it does not change the failed instance back to Redis 5.0 in place.
+
 ## Compatibility Matrices
 
 ### PVC Backup — Data Format by Redis Version and Template

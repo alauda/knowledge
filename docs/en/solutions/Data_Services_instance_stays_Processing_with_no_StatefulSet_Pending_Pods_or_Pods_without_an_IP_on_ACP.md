@@ -50,6 +50,10 @@ A Redis cluster instance created from the non-persistent parameter template neve
 
 The `OpenSearchCluster` sets `security.config.securityConfigSecret.name` (and usually `adminCredentialsSecret.name`), for example `securityconfig-secret` and `admin-credentials-secret`, but those Secrets were not created in the namespace. The OpenSearch operator does not generate them. It waits for the Secret indefinitely and never creates the StatefulSet, while the instance still reports `RUNNING`.
 
+### Cause 6: a hard topology spread constraint permits only one Redis Pod per node
+
+A Redis cluster can require two Redis Pods on the same node when their persistent volumes are local to the same nodes. If the Redis Pod template has `topologySpreadConstraints` with `maxSkew: 1`, `topologyKey: kubernetes.io/hostname`, and `whenUnsatisfiable: DoNotSchedule`, the scheduler strictly prevents a second matching Redis Pod from being placed on a node that already has one. When the local volumes leave no other eligible node, the remaining Redis Pods stay `Pending`.
+
 ## Resolution
 
 ### Cause 1: Persistent Pods are scheduled onto nodes excluded from the underlay bridge
@@ -143,6 +147,28 @@ Do not add the TopoLVM nodes to the underlay bridge as part of this recovery unl
    kubectl get pods -n <namespace> -w
    ```
 
+### Cause 6: a hard topology spread constraint permits only one Redis Pod per node
+
+1. Confirm the Redis Pod is unschedulable because the hard spread constraint conflicts with the local-volume placement:
+
+   ```bash
+   kubectl describe pod -n <namespace> <pending-pod> | grep -A8 -E 'Events|topology|FailedScheduling'
+   kubectl get pod -n <namespace> -l <redis-label-selector> -o wide
+   kubectl get pvc -n <namespace> -o wide
+   ```
+
+   The cause is confirmed when the Pod has a `FailedScheduling` event, the Redis Pod template contains `maxSkew: 1`, `topologyKey: kubernetes.io/hostname`, and `whenUnsatisfiable: DoNotSchedule`, and local-volume placement requires a node that already hosts a Redis Pod.
+
+2. Change the Redis instance's `topologySpreadConstraints.whenUnsatisfiable` from `DoNotSchedule` to `ScheduleAnyway`, preserving the existing selector and topology key. Use the instance's supported configuration surface so the operator keeps the change. This keeps the spread preference but permits co-location when no distinct node is available.
+
+   > **Warning:** Relaxing the constraint permits Redis Pods to share a node, which reduces node-level separation. Do this only when the signature in step 1 is confirmed and the cluster-mode topology requires co-location. Save the current instance configuration first. Rollback: restore `whenUnsatisfiable: DoNotSchedule` through the same configuration surface after enough eligible nodes or storage are available.
+
+3. Watch the Redis Pods until the previously pending replicas are scheduled and the instance returns to its normal ready state:
+
+   ```bash
+   kubectl get pods -n <namespace> -l <redis-label-selector> -o wide -w
+   ```
+
 Create OpenSearch instances from YAML: the OperatorHub form renders complex specs poorly (see the Known Limitations of the installation guide).
 
 ## Diagnostic Steps
@@ -176,3 +202,5 @@ Create OpenSearch instances from YAML: the OperatorHub form renders complex spec
    ```
 
    A Pod with no IP on a TopoLVM node, in a namespace covered by an underlay subnet, is Cause 1.
+
+5. A Redis Pod with `FailedScheduling`, `topologySpreadConstraints.whenUnsatisfiable: DoNotSchedule`, and no eligible node for its local PVCs is Cause 6. Changing to `ScheduleAnyway` is the matching recovery; a generic CPU, PVC, or network fix does not address this constraint.
