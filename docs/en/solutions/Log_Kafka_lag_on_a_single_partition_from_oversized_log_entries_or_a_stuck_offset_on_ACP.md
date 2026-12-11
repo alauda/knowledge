@@ -51,6 +51,16 @@ Elasticsearch returns `413` for the bulk, because some application log entries a
 
 One partition of the log topic does not consume at all. Its `CURRENT-OFFSET` stays at one fixed offset, while `lanaya` logs many errors. If the `lanaya` lines for that partition show the `413` loop, use Cause 1 first. No more specific root cause is known. The remediation is to delete the records of that partition up to its latest offset with `kafka-delete-records.sh`, so that the consumer moves past the record it cannot process.
 
+### Cause 3: Razor rejects log batches because the Kafka message-size limits are too small
+
+On ACP 3.14, Razor repeatedly reports:
+
+```text
+Failed to write kafka {"category": "logs", "error": "[10] Message Size Too Large: the server has a configurable maximum message size to avoid unbounded memory allocation and the client attempted to produce a message larger than this maximum"}
+```
+
+This is not an Elasticsearch failure. A log batch produced by Razor exceeds the single-message limit accepted by the `ALAUDA_LOG_TOPIC` broker or by Razor's own Kafka request-size setting. Changing only the topic limit does not resolve the error when Razor still rejects the request at its own limit.
+
 ## Resolution
 
 The Kafka commands below run inside `cpaas-kafka-0`. Use the listener and client configuration that this cluster's brokers expose. On some clusters the plaintext `localhost:9092` listener times out, while the TLS listener works with the client properties file mounted in the pod. Do not mix the two. If a script is not on the `PATH`, it is in `/opt/kafka/bin/`.
@@ -125,6 +135,47 @@ The Kafka commands below run inside `cpaas-kafka-0`. Use the listener and client
 
 3. Run the describe again and confirm that `CURRENT-OFFSET` moves.
 
+### Cause 3: Razor rejects log batches because the Kafka message-size limits are too small
+
+1. Confirm the signature in the Razor logs:
+
+   ```bash
+   kubectl -n cpaas-system logs deploy/razor --tail=500 | grep 'Message Size Too Large'
+   ```
+
+2. Inspect the log collector configuration in every cluster whose logs use this Kafka topic. The `logs` output is the relevant section:
+
+   ```bash
+   kubectl -n cpaas-system get cm nevermore-config -o yaml
+   ```
+
+   If reducing the log `batch_size` does not stop the error, continue with the Kafka and Razor limits below. The values `64` and `500` have been used as temporary mitigation values in some environments; they are not universal defaults.
+
+3. Increase the maximum message size for `ALAUDA_LOG_TOPIC` to a value that accommodates the confirmed batch size. Use the listener and client configuration exposed by this cluster's brokers. The following example applies the source-confirmed value of `1048576000` bytes:
+
+   > **Warning:** Raising a Kafka topic's message limit permits larger records and can increase broker and consumer memory use. Precondition: only when Razor logs this exact message-size error for `ALAUDA_LOG_TOPIC` and the record size is known to require the change. Rollback: restore the topic's previous `max.message.bytes` value.
+
+   ```bash
+   kubectl -n cpaas-system exec cpaas-kafka-0 -- \
+     kafka-configs.sh --bootstrap-server <bootstrap> \
+     --command-config <client-properties> --alter --entity-type topics \
+     --entity-name ALAUDA_LOG_TOPIC --add-config max.message.bytes=1048576000
+   ```
+
+4. Set Razor's Kafka request-size argument to the value confirmed for this issue, then let the Deployment roll out:
+
+   > **Warning:** Changing the Razor Deployment restarts Razor and interrupts log forwarding while the replacement Pod starts. Precondition: the topic limit was raised and Razor still reports `Message Size Too Large`. Rollback: remove `--kafka-max-request-size=209715200` or restore the saved Deployment.
+
+   ```bash
+   kubectl -n cpaas-system get deploy razor -o yaml > /tmp/razor.before.yaml
+   kubectl -n cpaas-system edit deploy razor
+   kubectl -n cpaas-system rollout status deploy/razor
+   ```
+
+   In the container that starts Razor, add `--kafka-max-request-size=209715200` to its existing argument list. Do not replace the existing arguments.
+
+5. Check that Razor no longer logs the error and that log forwarding resumes. Apply the corresponding `batch_size` adjustment only through the managed `nevermore-config`; a direct DaemonSet patch can be overwritten by the component manager.
+
 ## Diagnostic Steps
 
 1. Read per-partition lag from the dashboard, or with the group describe in Cause 2.
@@ -142,6 +193,7 @@ The Kafka commands below run inside `cpaas-kafka-0`. Use the listener and client
    | Lag on one partition, and `lanaya` repeats `413 Request Entity Too Large` for it | Cause 1 |
    | Lag on one partition whose `CURRENT-OFFSET` stays at one fixed offset, without the `413` loop | Cause 2 |
    | Lag on many partitions, or two Elasticsearch nodes near 100% CPU | See the related article |
+   | Razor logs `Message Size Too Large` while writing `logs` to Kafka | Cause 3 |
 
 ## Related Information
 

@@ -6,6 +6,7 @@ products:
 ProductsVersion:
   - 4.0.x
   - 4.1.x
+  - 4.2.6
 ---
 
 # Elasticsearch log storage does not start on 8 because it holds metadata for indices older than 7 on ACP
@@ -140,3 +141,18 @@ This is a known upgrade issue of the log storage. The workaround is to keep the 
    ```
 
    Every line printed by the first query is an index created by 6.x that blocks the move to 8. The second query must return `green` before the move.
+
+4. If the remaining metadata is a system feature migration, inspect the aliases and migration status before choosing whether to retain or remove any index:
+
+   ```http
+   GET _cat/aliases/.security*?v
+   GET /_migration/system_features
+   ```
+
+   When the migration status identifies pending system-feature metadata, run the migration request supported by the Elasticsearch version:
+
+   ```http
+   POST /_migration/system_features
+   ```
+
+   In the confirmed upgrade path, this request changed the reported Elasticsearch version to `7.17.28`. Check the version and the remaining 6.x indices again before proceeding to Elasticsearch 8. If 6.x indices remain, reindex or delete them according to step 5; do not delete `.security-*` indices.
