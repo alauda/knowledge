@@ -52,6 +52,10 @@ Some connections to the ClusterIP reach an address that is no longer in the Serv
 
 When the `ovs-ovn` DaemonSet update strategy was changed to `OnDelete`, an upgrade updates the template but leaves the old `ovs-ovn` Pods running on some nodes. The `ovs-ovn` version mismatch across nodes breaks forwarding for a Pod that calls its own Service. The full procedure is in [Pods time out on their own Service after an upgrade because ovs-ovn uses OnDelete and keeps old Pods on ACP](Pods_time_out_on_their_own_Service_after_an_upgrade_because_ovs-ovn_uses_OnDelete_and_keeps_old_Pods_on_ACP.md).
 
+### Cause 8: a Pod-to-Service path remains unavailable after an OVN-CNI reconnect
+
+The Service, backend Pods and NetworkPolicy configuration can be healthy while a Pod in the same namespace cannot reach its Service. In the confirmed signature, the Kube-OVN overlay and CoreDNS were healthy, `ovs-ovn` and `kube-ovn-cni` had logged a connection loss and reconnection to the Open vSwitch socket, and restarting the affected business Pod restored access. The exact mechanism was not established; do not treat a business-Pod restart as proof that the Service or NetworkPolicy is wrong.
+
 ## Resolution
 
 ### Cause 1: the Service selector matches no Pods
@@ -159,6 +163,21 @@ kubectl -n <namespace> exec <client-pod> -- curl -sv --max-time 5 http://<servic
 
 For later address changes on such a Service, recreate both objects instead of editing the Endpoints in place.
 
+### Cause 8: a Pod-to-Service path remains unavailable after an OVN-CNI reconnect
+
+Restart the affected business Pod only after the Service has endpoints, no applicable NetworkPolicy denies the traffic, and the node's OVN-CNI log contains the reconnect signature.
+
+> **Warning:** Deleting or restarting the business Pod interrupts that workload and may terminate in-flight requests. Use this only when the `connection lost`/`reconnected` signature and the Service connectivity failure are both confirmed. Ensure the workload controller can recreate the Pod and keep the previous Pod specification for rollback; there is no rollback for requests already interrupted.
+
+```bash
+kubectl -n <namespace> get pod <pod> -o yaml > /tmp/<pod>.before-restart.yaml
+kubectl -n <namespace> delete pod <pod>
+kubectl -n <namespace> wait --for=condition=Ready pod/<pod> --timeout=120s
+kubectl -n <namespace> exec <pod> -- sh -c 'nc -vz -w 3 <service-cluster-ip> <port>'
+```
+
+If the new Pod still cannot connect, investigate the node path and the Service causes above instead of repeatedly restarting the workload.
+
 ### Cause 7: Pods time out on their own Service after an upgrade because ovs-ovn kept old Pods
 
 Compare the image of each `ovs-ovn` Pod with the DaemonSet template, then follow the linked article to recreate the outdated Pods one node at a time.
@@ -200,6 +219,10 @@ kubectl -n kube-system get pods -l app=ovs -o custom-columns=POD:.metadata.name,
    kubectl ko nbctl lb-list | grep <service-cluster-ip>
    ```
 
-5. When only a Pod's own Service fails, test the same ClusterIP from another Pod; another Pod succeeding after an upgrade points to Cause 7.
+5. When only a Pod's own Service fails, test the same ClusterIP from another Pod; another Pod succeeding after an upgrade points to Cause 7. If the OVN-CNI log shows a reconnect and only recreating the affected business Pod restores the path, the signature is Cause 8.
+
+```bash
+kubectl -n kube-system logs <kube-ovn-cni-pod> --since=30m | grep -E 'connection lost|failed to reconnect|successfully connected|reconnected'
+```
 
 - Endpoints empty: Cause 1. One node only, foreign chains: Cause 2. Everything else healthy and one Service still times out: Cause 3. Public IPv4/IPv6 answers for an in-cluster service: Cause 4. Endpoints populated, a policy present: Cause 5. An old backend in `conntrack` or `lb-list` after hand-edited Endpoints: Cause 6. Own Service only, after an upgrade: Cause 7.

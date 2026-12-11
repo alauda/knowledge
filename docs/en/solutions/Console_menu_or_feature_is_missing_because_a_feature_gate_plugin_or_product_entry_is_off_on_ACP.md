@@ -46,7 +46,7 @@ After the upgrade to 4.2.4, Chinese cannot be selected until the Chinese languag
 
 ### Cause 4: the alb2 feature gate is off
 
-After an upgrade, load balancers are missing from platform management because the `alb2` `AlaudaFeatureGate` in `cpaas-system` is not enabled.
+After an upgrade, or on a newly recreated ACP 4.2 cluster, load balancers can be missing from platform management because the `alb2` feature gate is not enabled. Depending on the cluster state, the gate is represented by the namespaced `AlaudaFeatureGate` in `cpaas-system` or the cluster-level `ClusterAlaudaFeatureGate`.
 
 ### Cause 5: the data services ProductEntry has packType AdminPage
 
@@ -94,7 +94,32 @@ Deploy the Chinese language pack plugin from the cluster plugins page, then swit
    kubectl patch alaudafeaturegates alb2 -n cpaas-system --type=merge -p '{"spec":{"enabled":true},"metadata":{"annotations":{"cpaas.io/ignoreme":"true"}}}'
    ```
 
-3. Reload platform management. Load balancers are listed again.
+3. On a newly created or recreated cluster where the cluster-level gate controls the entry, enable `alb2` on the business cluster:
+
+   ```yaml
+   apiVersion: alauda.io/v1
+   kind: ClusterAlaudaFeatureGate
+   metadata:
+     annotations:
+       custom: "true"
+     name: alb2
+   spec:
+     description: ALB console entry
+     enabled: true
+     stage: GA
+   ```
+
+   Apply this object only after the cluster-level `alb2` gate has been identified as disabled. Save the current object first so that `spec.enabled` can be restored to `false` if needed.
+
+   > **Warning:** Enabling this gate exposes the ALB management entry in the console; it does not create an ALB instance. Apply it only when the ALB entry is missing and the gate is disabled. Roll back by restoring the saved gate with `spec.enabled: false`.
+
+   ```bash
+   kubectl apply -f alb2-feature-gate.yaml
+   kubectl get clusteralaudafeaturegates alb2 -o jsonpath='{.spec.enabled}{"\n"}'
+   kubectl -n cpaas-system get alaudafeaturegates alb2 -o jsonpath='{.spec.enabled}{"\n"}' 2>/dev/null
+   ```
+
+4. Reload platform management. Load balancers are listed again.
 
 ### Cause 5: the data services ProductEntry has packType AdminPage
 
@@ -120,6 +145,7 @@ The portal shows the data services entry once `spec.packType` is `Buildin`.
 
 ```bash
 kubectl get alaudafeaturegates -n cpaas-system | grep -E 'alb2|exec|namespace'
+kubectl get clusteralaudafeaturegates alb2 -o yaml 2>/dev/null
 kubectl get ProductEntry console-dataservices -o yaml
 ```
 

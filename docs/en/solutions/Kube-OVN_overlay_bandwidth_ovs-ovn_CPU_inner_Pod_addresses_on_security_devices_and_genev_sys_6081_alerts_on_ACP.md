@@ -6,6 +6,7 @@ products:
 ProductsVersion:
   - "4.0"
   - "4.2"
+  - "4.2.5"
   - "4.3"
 ---
 
@@ -41,6 +42,10 @@ Captures on `genev_sys_6081` and on the physical NIC show that only Geneve-encap
 ### Cause 4: genev_sys_6081 error-rate alert on an idle tunnel interface
 
 On a node that uses only underlay subnets plus the join subnet, the Geneve interface exists (`ovs-vsctl show` lists a normal `br-int` with a Geneve port) but carries no traffic, and its counters do not climb. An error-rate rule that divides by near-zero traffic fires anyway. Checksum offload can be `on` on that interface without being the driver of the alert.
+
+### Cause 5: a virtual-machine network interface cannot offload Geneve encapsulation
+
+A likely cause of Pod cross-node throughput being well below host-to-host throughput is a virtio interface without Geneve offload. Cross-node overlay traffic then uses software Geneve encapsulation and decapsulation, producing high CPU soft-interrupt activity concentrated on the CPUs bound to the few virtio RX queues. This is an infrastructure bottleneck, not a Kube-OVN bandwidth setting; confirm the cause and available optimization options with the IaaS or virtualization-network vendor. For example, a host-to-host result near `4 Gb/s` and a cross-node Pod result near `1.4 Gb/s` can illustrate this gap.
 
 ## Resolution
 
@@ -125,3 +130,19 @@ cat /proc/net/dev | grep genev_sys_6081
    ```
 
    Counters that do not move on a node without overlay workloads: Cause 4.
+
+5. For a virtual-machine overlay performance gap, compare the host and Pod tests and inspect soft interrupts and tunnel offload:
+
+   ```bash
+   ethtool -k genev_sys_6081 | grep -E 'tx-checksumming|tcp-segmentation-offload|generic-segmentation-offload'
+   ethtool -k <physical-nic> | grep -i geneve
+   mpstat -P ALL 1 5
+   ```
+
+   Host throughput near the IaaS limit, much lower cross-node Pod throughput, high soft-interrupt activity during the Pod test, and no Geneve offload support identify Cause 5. If the tunnel offload state is disabled or reports `requested on`, use the separate TX-offload article instead.
+
+### Cause 5: a virtual-machine network interface cannot offload Geneve encapsulation
+
+1. Confirm the signature without changing the network: run the same `iperf` or `iperf3` test between the two hosts and between Pods on those hosts, and collect the tunnel and physical-interface offload state.
+
+2. Ask the IaaS or virtualization-network vendor to confirm whether Geneve offload or another virtualization-network optimization is available. There is no Kube-OVN parameter that removes this virtio software-processing bottleneck.

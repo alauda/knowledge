@@ -64,6 +64,10 @@ Without an external load balancer, the global VIP is the self-built VIP (alive).
 
 A VIP can carry several ports with different owners: `80` and `443` for HTTP and HTTPS access, `11443` for the platform image registry, `6443` for the Kubernetes API server, and NodePorts of deployed tools. When port `80` on the global VIP is not used for platform access but is served only by a host-network business ALB that is bound to one master by its node selector, the health check for `80` shows only that master up. That is expected, not a fault.
 
+### Cause 10: an ALB VIP is an unused address with no device or component to host it
+
+A domain can resolve to an ALB VIP while requests fail, even though the node IP and port work, when the VIP is only an unused address and is not hosted by an external load balancer or a cluster component. Assigning that address directly to the network interface of the node running ALB is not the supported way to provide the VIP. A VIP must be provided and hosted by an external load balancer, or by the cluster's supported external-address-pool component.
+
 ## Resolution
 
 ### Cause 1: requests stall for about 19 seconds only through the F5 VIP
@@ -132,6 +136,19 @@ Then log in from a known client and check that the new `login` event records tha
 
 No change is needed when the port belongs to a single-node host-network ALB. Identify which ALB serves the port and where it runs; if the port should be served on all members, move or scale that ALB (or change the VIP pool to its nodes).
 
+### Cause 10: an ALB VIP is an unused address with no device or component to host it
+
+1. Confirm that the domain resolves to the intended ALB address and that the address is not assigned by an external load balancer or a cluster component:
+
+   ```bash
+   getent ahostsv4 <domain>
+   kubectl -n cpaas-system get alb2 <alb-name> -o yaml
+   ```
+
+2. Provide the VIP through an external load balancer, or verify that the cluster's external address pool contains the address and that the component responsible for announcing it is configured. Do not add the VIP manually to the ALB node's network interface. The external load balancer must forward the listener port to the ALB, and the external-address component must be configured to advertise the address.
+
+   > **Warning:** Changing the VIP provider or DNS target can make the domain unavailable while ARP, routing, or DNS caches converge. Change it only after confirming the new device or component owns the address and can forward the required ports. Save the previous DNS and load balancer configuration so that you can restore them to roll back.
+
 ```bash
 kubectl get pods -A -o wide | grep alb
 kubectl get ft -A | grep -E '\b80\b|00080'
@@ -165,6 +182,8 @@ ss -lntp | grep ':80 '
    ```
 
 4. For Causes 2 and 9, compare pool members with ALB placement, and run `ss -lntp | grep -E ':(80|443) '` on each member; a listener that belongs to a different ALB is Cause 2, a port served by one single-node ALB is Cause 9.
+
+5. For Cause 10, the domain resolves to an address that is not hosted by any external load balancer or configured cluster address component, while direct access to a node IP and port succeeds. The ALB itself does not own an arbitrary unused VIP.
 
 5. For Cause 8, confirm the recorded addresses are masters, not Pods or Services, and read the alive mode:
 
