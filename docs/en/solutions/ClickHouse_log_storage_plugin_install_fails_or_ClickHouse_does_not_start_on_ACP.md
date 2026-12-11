@@ -67,6 +67,10 @@ The node VMs did not have CPU passthrough enabled. ClickHouse binaries require t
 
 These lines are normal initialization messages, not the error. The resources configured for the ClickHouse component were too small for it to start. Raising them on the plugin let ClickHouse start normally.
 
+### Cause 4: the ClickHouse Operator version is incompatible with the v4.3 log stack
+
+The v4.3 log stack requires ClickHouse Operator v4.3. Installing it with another ClickHouse Operator version can fail even when the ClickHouse version selected in the plugin is a v4.3 release. The supported Operator version is specified by the log stack version; do not mix Operator release lines.
+
 ## Resolution
 
 ### Cause 1: ClickHouse reports a port already in use although no host process holds it
@@ -139,6 +143,13 @@ These lines are normal initialization messages, not the error. The resources con
 
    Raise the ClickHouse CPU and memory on the log storage plugin (Marketplace, Cluster Plugins, update the plugin). Size them from the node capacity. No single value is prescribed.
 
+### Cause 4: the ClickHouse Operator version is incompatible with the v4.3 log stack
+
+1. Check the ClickHouse Operator version selected or installed for the log stack in the cluster-plugin configuration. Confirm that a v4.3 log stack is paired with ClickHouse Operator v4.3.
+2. Change the plugin configuration to the supported ClickHouse Operator version, then retry the installation. Do not select an Operator release from another version line.
+
+   > **Warning:** Changing the Operator version can recreate or roll the ClickHouse Operator and its managed resources. Precondition: the v4.3 log stack and the incompatible Operator release line are confirmed. Rollback: restore the previously saved plugin configuration and reinstall with the original supported configuration.
+
 ## Diagnostic Steps
 
 1. Read the plugin and pod state:
@@ -157,6 +168,7 @@ These lines are normal initialization messages, not the error. The resources con
    | `already in use` with no host listener, or `Unable to resolve placement (cpaas-clickhouse-keeper)` | Cause 1 |
    | `PackageManifest "cpaas-logging/clickhouse-operator" not exists`, or empty operator ArtifactVersions on VMs without CPU passthrough | Cause 2 |
    | A log that stops at the `storage_configuration.xml` line, with small resource limits | Cause 3 |
+   | A v4.3 log stack is paired with a ClickHouse Operator from another release line | Cause 4 |
 
 3. If ClickHouse runs and `razor` stays not ready, the failure is in the `razor` initialization. See [razor does not become ready after a ClickHouse log storage install or upgrade on ACP](./razor_does_not_become_ready_after_a_ClickHouse_log_storage_install_or_upgrade_on_ACP.md).
 

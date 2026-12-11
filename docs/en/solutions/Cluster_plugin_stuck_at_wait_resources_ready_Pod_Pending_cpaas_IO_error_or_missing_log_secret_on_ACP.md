@@ -49,6 +49,10 @@ The Secret `log-collector-bearer-auth` is distributed to business clusters by th
 
 A greyed-out upgrade button after the packages were pushed is cleared by restarting `cluster-transformer` on `global`.
 
+### Cause 4: ClickHouse cannot start because the node's temporary storage is too small or resources from an earlier install remain
+
+A ClickHouse installation can stay at `wait resources ready` when a new node does not have enough space under `/var` for the temporary storage needed by `razor`. It can also fail after an uninstall when resources from the earlier installation, including ConfigMaps, Secrets, or `rpch` objects, remain. Expanding `/var` or removing only the stale resources belonging to the earlier ClickHouse installation resolves the corresponding condition.
+
 ## Resolution
 
 ### Cause 1: a DaemonSet Pod of the plugin is Pending with Insufficient cpu on one node
@@ -152,6 +156,41 @@ A greyed-out upgrade button after the packages were pushed is cleared by restart
    kubectl -n cpaas-system rollout status deployment/cluster-transformer
    ```
 
+### Cause 4: ClickHouse cannot start because the node's temporary storage is too small or resources from an earlier install remain
+
+1. Confirm that the ClickHouse installation is waiting for resources and inspect the node hosting the `razor` Pod:
+
+   ```bash
+   kubectl -n cpaas-system get pod -o wide | grep -E 'razor|clickhouse'
+   kubectl -n cpaas-system describe pod <razor-pod> | grep -A8 -E 'Events|Conditions'
+   df -h /var
+   ```
+
+   A nearly full `/var`, together with `razor` not starting, matches the storage condition.
+
+2. Expand the node's `/var` filesystem or free space using the node's normal storage procedure. Confirm that `df -h /var` shows enough free space, then allow the Pod to start again.
+
+   > **Warning:** Expanding or changing a node filesystem can affect every workload using that filesystem. Precondition: only when `/var` is confirmed too small or full and the storage administrator has selected the correct filesystem. Rollback: use the storage platform's documented rollback or restore procedure; do not remove ClickHouse data to free temporary space.
+
+3. If the failure occurs during a reinstall, list the resources left by the previous ClickHouse installation and identify them by the installation's labels or ownership metadata:
+
+   ```bash
+   kubectl -n cpaas-system get configmap,secret,rpch -o yaml
+   ```
+
+   Remove only ConfigMaps, Secrets, and `rpch` objects that belong to the uninstalled ClickHouse release. Do not remove resources used by the current installation or another component.
+
+   > **Warning:** Deleting these resources can remove configuration or credentials and can make the current logging component unavailable. Precondition: the previous ClickHouse installation is uninstalled and ownership metadata confirms that each object is stale. Rollback: restore the saved object manifests, then reinstall or reconcile the logging component.
+
+   ```bash
+   kubectl -n cpaas-system get configmap,secret,rpch -o yaml > /tmp/clickhouse-leftovers.before.yaml
+   kubectl -n cpaas-system delete configmap <stale-configmap>
+   kubectl -n cpaas-system delete secret <stale-secret>
+   kubectl -n cpaas-system delete rpch <stale-rpch>
+   ```
+
+4. Retry the ClickHouse installation and confirm that `razor` becomes Ready.
+
 ## Diagnostic Steps
 
 1. List AppReleases that are not settled and read their reason:
@@ -173,4 +212,5 @@ A greyed-out upgrade button after the packages were pushed is cleared by restart
    - `Pending` with `Insufficient cpu`: Cause 1.
    - Several log storage Pods failing on one node whose `/cpaas` returns `Input/output error`: Cause 2.
    - `nevermore` in `Init` with `secret "log-collector-bearer-auth" not found`: Cause 3.
+   - A ClickHouse or `razor` Pod is not ready, `/var` is nearly full, or stale ConfigMaps, Secrets, or `rpch` objects remain after an uninstall: Cause 4.
    - `ImagePullBackOff` or `ErrImagePull`: not this article; see the image pull article named above.
