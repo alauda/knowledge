@@ -36,6 +36,10 @@ Because the change happens at Pod admission:
 
 When the label is removed from the namespace, the webhook no longer selects the namespace. Pods created after that no longer get the Secret, and the Deployment update succeeds.
 
+### Cause 2: Mesh sidecar injection keeps a deleted registry Secret in the Pod template
+
+Mesh sidecar injection can add `global-registry-auth` to a Pod's `imagePullSecrets`. After an ACP upgrade removes that Secret, the ServiceMesh configuration can continue to request it. The kubelet then emits repeated `FailedToRetrieveImagePullSecret` warnings even though the application image is already present and the application continues to run. This cause applies when the affected Pods have an `istio-proxy` sidecar and the reference comes from the Mesh configuration, rather than from the Deployment or ServiceAccount.
+
 ## Resolution
 
 ### Cause 1: a namespace label enables a mutating webhook that injects the pull Secret
@@ -71,6 +75,44 @@ When the label is removed from the namespace, the webhook no longer selects the 
 
 If the agent has to stay enabled in this namespace, do not remove the label. Ask the owner of the agent to provide the pull Secret it injects in that namespace, with valid credentials for the registry that holds the agent image.
 
+### Cause 2: Mesh sidecar injection keeps a deleted registry Secret in the Pod template
+
+1. Confirm the cause with the Diagnostic Steps: the Pod has an `istio-proxy` container, references `global-registry-auth`, the Secret is absent from the workload namespace, and the ServiceMesh overlay still contains `spec.values.global.imagePullSecrets`.
+2. Back up the ServiceMesh resource and edit the ServiceMesh resource that represents the affected business cluster. In its existing `IstioOperator` overlay `patches`, add an entry containing only the path below; do not add `value: []`:
+
+   > **Warning:** Editing the ServiceMesh resource changes sidecar injection for the represented business cluster. Do this only when the Diagnostic Steps confirm that the missing `global-registry-auth` reference is injected by this overlay. Save the backup before editing. Rollback: restore the backed-up ServiceMesh resource.
+
+   ```bash
+   kubectl get servicemesh -A
+   kubectl get servicemesh <service-mesh-name> -n <namespace> -o yaml > /tmp/<service-mesh-name>.before.yaml
+   kubectl edit servicemesh <service-mesh-name> -n <namespace>
+   ```
+
+   Add this patch under the existing `IstioOperator` overlay:
+
+   ```yaml
+   - path: spec.values.global.imagePullSecrets
+   ```
+
+3. Confirm that the generated `IstioOperator` no longer contains `spec.values.global.imagePullSecrets` and still contains the intended `imagePullPolicy`, if configured:
+
+   ```bash
+   kubectl get istiooperator -n <istio-system-namespace> -o yaml | grep -A5 imagePullSecrets
+   kubectl get istiooperator -n <istio-system-namespace> -o yaml | grep -A2 imagePullPolicy
+   ```
+
+4. Restart each affected workload so that new Pods are created without the stale reference:
+
+   > **Warning:** Restarting a Deployment replaces its Pods and can interrupt a single-replica application. Do this only after the ServiceMesh configuration no longer injects the reference. Rollback: restore the workload from its exported manifest and undo the ServiceMesh change.
+
+   ```bash
+   kubectl -n <namespace> get deploy <deployment-name> -o yaml > /tmp/<deployment-name>.before.yaml
+   kubectl -n <namespace> rollout restart deployment <deployment-name>
+   kubectl -n <namespace> rollout status deployment <deployment-name>
+   ```
+
+   Restarting only an existing sidecar Pod does not remove the event if the Deployment continues to create Pods with the stale reference.
+
 ## Diagnostic Steps
 
 1. Compare the three places a pull Secret can come from:
@@ -86,7 +128,7 @@ If the agent has to stay enabled in this namespace, do not remove the label. Ask
    Look-alikes:
    - The name is in the Deployment template: the manifest itself references it, for example after YAML was copied from another environment. Fix the template.
    - The name is in the ServiceAccount: Kubernetes copied it from the ServiceAccount when the Pod was created. Fix the ServiceAccount.
-   - The name is `global-registry-auth`: see [Harbor image pull returns 401 because of the pull Secret, the project account, or node credentials](Harbor_image_pull_returns_401_because_of_the_pull_Secret_the_project_account_or_node_credentials.md).
+   - The name is `global-registry-auth`: continue with step 5 to distinguish Mesh injection from a registry authentication problem.
 
 2. Compare the labels of the affected namespace with a namespace whose Pods are not affected:
 
@@ -113,3 +155,14 @@ If the agent has to stay enabled in this namespace, do not remove the label. Ask
    ```
 
    Expected: only Pods in namespaces that carry the injection label are listed.
+
+5. For `global-registry-auth`, check the Mesh sidecar and the ServiceMesh-generated operator configuration:
+
+   ```bash
+   kubectl -n <namespace> get secret global-registry-auth
+   kubectl -n <namespace> get pod <pod-name> -o jsonpath='{.spec.imagePullSecrets[*].name}{"\n"}{.spec.containers[*].name}{"\n"}'
+   kubectl get servicemesh -A
+   kubectl get istiooperator -n <istio-system-namespace> -o yaml | grep -A5 imagePullSecrets
+   ```
+
+   Expected for Cause 2: the Secret lookup returns `NotFound`, the Pod lists `global-registry-auth` and `istio-proxy`, and the generated IstioOperator still lists the stale image pull Secret. If the Deployment or ServiceAccount declares the name, use the corresponding cause instead.

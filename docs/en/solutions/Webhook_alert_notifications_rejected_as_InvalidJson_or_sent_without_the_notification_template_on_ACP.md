@@ -97,7 +97,17 @@ Use the receiver's key names. Re-send an alert that previously failed. `webhook-
    kubectl get alaudafeaturegates.alauda.io webhook-template -n cpaas-system -o jsonpath='{.spec.enabled}{"\n"}'
    ```
 
-2. Enable it on the console page `/console-platform/feature-gate`, or patch the object.
+2. If the template is still ineffective and the platform uses the `platform-wechat-server` Secret as the switch for this webhook capability, inspect that Secret and set its `enable` value to `true`:
+
+   > **Warning:** Changing this Secret changes webhook notification behavior platform-wide. Do this only when the template gate is not enabled and a configured webhook is confirmed to be sending its raw body. Rollback: restore the previous `enable` value from the saved Secret.
+
+   ```bash
+   kubectl -n cpaas-system get secret platform-wechat-server -o yaml > /tmp/platform-wechat-server.before.yaml
+   kubectl patch secret -n cpaas-system platform-wechat-server \
+     -p '{"data":{"enable":"dHJ1ZQo="}}'
+   ```
+
+3. Enable it on the console page `/console-platform/feature-gate`, or patch the object.
 
    > **Warning:** Enabling `webhook-template` changes the body of every webhook notification that has a template. Receivers that parse today's raw body receive the rendered template instead, and a template that is still Markdown starts failing with `InvalidJson` (Cause 1). Do this only when the webhook section of the notification template is valid JSON for the receiver. To roll back, run the same patch with `false`.
 
@@ -108,7 +118,7 @@ Use the receiver's key names. Re-send an alert that previously failed. `webhook-
 
    If the object was changed through the API and the console switch still shows off, turn the console switch on as well.
 
-3. Trigger an alert. The body follows the template. When no template is bound at all, the native Alertmanager body is posted; bind a notification template if the receiver needs a specific schema.
+4. Trigger an alert. The body follows the template. When no template is bound at all, the native Alertmanager body is posted; bind a notification template if the receiver needs a specific schema.
 
 ### Cause 4: webhookTemplate is off on v3.18.2
 

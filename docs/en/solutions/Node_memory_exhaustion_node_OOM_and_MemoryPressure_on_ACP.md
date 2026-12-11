@@ -81,6 +81,10 @@ together with `ExecSync ... DeadlineExceeded` probe failures for `calico-node`. 
 
 With memory nearly exhausted, the kubelet cannot update the node status or its lease in time, and the node is marked abnormal. The kubelet lines look like a network fault; the memory evidence from `sar -r` is what tells them apart.
 
+### Cause 6: several platform and business processes exhaust a node together
+
+Signature: node events report a system-level OOM and name multiple processes, while the affected Pods show `Last State: Terminated`, `Exit Code: 137`, or `OOMKilled`. The processes can include platform components such as `olm-registry` and `vmstorage`, as well as a Java business process. This is a node-level OOM, not proof that one container alone exceeded its cgroup limit. Review each named Pod's memory limit and the business process separately.
+
 ## Resolution
 
 ### Cause 1: A process outside Kubernetes on the host consumes memory
@@ -168,6 +172,15 @@ Pin these Pods to the nodes that have the mount (nodeSelector or affinity). Keep
 
 The node usually recovers by itself. Confirm it is `Ready`, then find the memory consumer while the sysstat history still covers the window (*Diagnostic Steps*, step 7), and continue with Cause 1 or Cause 3. If the node stays unreachable, follow Cause 4 of `Node_NotReady_caused_by_network_storage_or_host_level_faults_on_ACP.md`.
 
+### Cause 6: several platform and business processes exhaust a node together
+
+1. Use the Diagnostic Steps to confirm a system-level OOM and identify the named processes and their Pods. Check the node's allocatable memory and current usage before changing limits.
+2. For a platform component named by the OOM event, raise its memory limit in the configuration that owns the component. In the confirmed pattern, doubling the `olm-registry` limit from `1Gi` to `2Gi` and the `vmstorage` limit from `1000Mi` to `2000Mi` restored the component status. Apply values that fit the node; increasing a limit without enough node memory can worsen a node-level OOM.
+
+   > **Warning:** Changing a component's memory limit recreates or restarts its Pod and temporarily interrupts that component. Do this only after the OOM event identifies the component and the node has capacity for the new limit. Back up the owning configuration first. Rollback: restore the previous limit in that configuration.
+
+3. A Java process identified as a business process requires review by the business application owner; do not change its resources as though it were an ACP component. Confirm that the named components remain Running and that no new system-level OOM events occur.
+
 ## Diagnostic Steps
 
 1. Confirm the node condition and recent evictions or OOM events:
@@ -230,6 +243,15 @@ The node usually recovers by itself. Confirm it is `Ready`, then find the memory
    ```
 
    `%memused` near 98% at the minute the node went abnormal confirms Cause 5 rather than a network fault.
+
+8. When the OOM event names several processes, map each process to its Pod and read its memory limit (Cause 6):
+
+   ```bash
+   kubectl get pods -A --field-selector spec.nodeName=<node-name> -o jsonpath='{range .items[*]}{.metadata.namespace}/{.metadata.name}{"\t"}{range .spec.containers[*]}{.name}={.resources.limits.memory} {end}{"\n"}{end}'
+   journalctl -k --since "<start-time>" --until "<end-time>" | grep -E 'Out of memory|Killed process|oom-kill'
+   ```
+
+   Expected: the kernel output names the processes, and the Pod list shows the corresponding component limits. `Memory cgroup out of memory` identifies a container-level limit; a system-level `Killed process` line identifies node-wide exhaustion.
 
 ## Related Information
 
