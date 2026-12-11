@@ -4,6 +4,7 @@ kind:
 products:
   - Alauda Container Platform
 ProductsVersion:
+  - "3.12"
   - "4.1"
   - "4.2"
   - "4.3"
@@ -65,6 +66,10 @@ For a production plan on Kylin (kernel `4.19.90-89.26.v2401`), two check items a
 ### Cause 6: the deployment needs root or sudo on the nodes
 
 Deployment creates directories such as `/var/lib/containerd/`, `/var/lib/kubelet/`, `/var/lib/etcd/`, and `/cpaas/`, and runs partitioning commands. A non-root user with a restricted set of rights is not supported; the deployment needs `root` or a user with sudo rights.
+
+### Cause 7: ACP 3.12 requires `cgroup.memory=nokmem`, not `transparent_hugepage=never`
+
+The node-preprocessing requirement for the current ACP 3.12 environment is `cgroup.memory=nokmem`. `transparent_hugepage=never` is not required for this environment. Therefore, after running the initialization script and rebooting, the command line can contain `cgroup.memory=nokmem` without containing `transparent_hugepage=never`.
 
 ## Resolution
 
@@ -169,6 +174,18 @@ id <user>
 sudo -l -U <user>
 ```
 
+### Cause 7: ACP 3.12 requires `cgroup.memory=nokmem`, not `transparent_hugepage=never`
+
+1. Check the running kernel command line, GRUB configuration, and the initialization script:
+
+   ```bash
+   cat /proc/cmdline
+   grep GRUB_CMDLINE_LINUX /etc/default/grub
+   grep -nE 'nokmem|transparent_hugepage' <init.sh-path>
+   ```
+
+2. For ACP 3.12, verify after the node has rebooted that `/proc/cmdline` contains `cgroup.memory=nokmem`. Do not treat the absence of `transparent_hugepage=never` as a failure for this version. If `cgroup.memory=nokmem` is absent, apply the ACP 3.12 node-preprocessing procedure and reboot before adding the node.
+
 ## Diagnostic Steps
 
 Run on the host before adding it, and compare with a node already in the cluster:
@@ -188,4 +205,4 @@ systemctl show --property=DefaultTasksMax
 rpm -qa | grep -i -E 'docker|podman' || true
 ```
 
-Expected results: `[never]` in the transparent hugepage file, the listed modules loaded, an empty `swapon --show`, `usepam no` and `usedns no`, `DefaultTasksMax=infinity`, a lowercase hostname, and no preinstalled Docker or podman packages. A missing module or an active `UsePAM` appears in the availability check as a failure or warning.
+Expected results: `[never]` in the transparent hugepage file for versions that require it, the listed modules loaded, an empty `swapon --show`, `usepam no` and `usedns no`, `DefaultTasksMax=infinity`, a lowercase hostname, and no preinstalled Docker or podman packages. On ACP 3.12, `cgroup.memory=nokmem` is expected in `/proc/cmdline`; `transparent_hugepage=never` is not required. A missing module or an active `UsePAM` appears in the availability check as a failure or warning.

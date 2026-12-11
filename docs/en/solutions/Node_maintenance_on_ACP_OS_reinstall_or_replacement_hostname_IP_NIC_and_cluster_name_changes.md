@@ -55,7 +55,7 @@ Moving nodes to another virtualization platform requires shutting the VMs down. 
 
 ### Cause 6: The cluster name cannot be modified
 
-Renaming a cluster after it is deployed is not supported. The only option is to redeploy the cluster with the new name. Only the display name can be edited.
+Renaming a cluster after it is deployed is not supported. The only option is to redeploy the cluster with the new name. Only the display name can be edited. If the cluster is joined to cluster interconnection, it must leave that interconnection before deletion. A same-node rebuild also requires the node cleanup and removal of the old cluster records.
 
 ## Resolution
 
@@ -129,11 +129,34 @@ As an alternative to moving the `global` workers, they can be replaced: add new 
 
 ### Cause 6: The cluster name cannot be modified
 
-Plan the name before creation. To use another name, create the cluster again with that name. For an imported cluster, re-importing it is the alternative to assess.
+1. Back up any data that must be retained and check whether the cluster is joined to cluster interconnection:
 
-```bash
-kubectl get cls
-```
+   ```bash
+   kubectl -n cpaas-system get cm ovn-ic
+   ```
+
+   If an interconnection record exists, remove the cluster from that interconnection before deleting it.
+
+2. Delete the cluster from the platform interface and wait until it disappears from the cluster list.
+
+   > **Warning:** Deleting the cluster removes its workloads and local data. Do this only when the data is backed up or not needed, and only after cluster interconnection has been removed. Rollback is not available for deleted workloads or local data.
+
+3. On every node that will be reused, run the cleanup script provided by the platform after the cluster has been deleted.
+
+   ```bash
+   sudo bash cleanup.sh
+   ```
+
+4. Switch `kubectl` to the `global` cluster and confirm that the old cluster records are gone:
+
+   ```bash
+   kubectl get cls | grep <old-cluster-name>
+   kubectl get minfo -A -l cpaas.io/cluster-name=<old-cluster-name>
+   ```
+
+   Both commands must produce no output. Only then create or import the cluster with the correct name. Plugin configuration does not carry over; reinstall the required monitoring, logging, or billing plugins.
+
+For an imported cluster, re-importing it is the alternative to assess.
 
 ## Diagnostic Steps
 
@@ -149,4 +172,4 @@ ip -br addr
 - `NAME` equal to the hostname versus equal to `INTERNAL-IP` decides whether hostnames may change: Cause 3.
 - Any node IP change: Cause 4.
 - A NIC name that changed after a VM migration, with `calico-node` or `ovn-cni` failing on that node: Cause 5.
-- A request to rename a cluster: Cause 6.
+- A request to rename a cluster, or old `cls` / `minfo` records remain after deletion: Cause 6.

@@ -5,6 +5,7 @@ products:
   - Alauda Container Platform
 ProductsVersion:
   - "3.12"
+  - "4.0"
   - "3.16"
   - "4.1"
 ---
@@ -61,6 +62,12 @@ Without taints, any Pod can be scheduled on the logging and monitoring nodes. No
 ### Cause 8: Several ResourceQuota objects in one namespace all apply
 
 Kubernetes evaluates every `ResourceQuota` in the namespace. Creating or scaling a Pod must fit all of them, so for each resource the effective limit is the smallest hard value among the quotas that list it. Resources listed in only one quota are limited by that quota alone. The platform-managed quota is the one named `default`. For example, with `default` at `pods: 1k`, `requests.cpu: 128` and a second quota `<namespace>-quota` at `pods: 10k`, `cpu: 120`, the namespace can run at most 1000 Pods and CPU requests up to 120 cores. In a `ResourceQuota`, `cpu` and `requests.cpu` (and `memory` and `requests.memory`) both limit the sum of requests, so they count as the same resource when comparing quotas.
+
+### Cause 9: CPU overcommit changes requests, not node capacity or the license limit
+
+The scheduler compares CPU and memory requests separately on each node; it does not use current CPU or memory consumption. A node's remaining schedulable resource is its allocatable resource minus the requests already scheduled there. A Pod cannot be placed when either its CPU or memory request exceeds the corresponding remainder. When the overcommit ratio is greater than 1, the platform calculates a request as `limit / overcommit ratio`, so a limit can be greater than a node's vCPU while the sum of requests still cannot exceed the node's remaining capacity. Overcommit does not add physical capacity.
+
+The platform license CPU limit is the sum of the actual CPU resources of the cluster nodes and cannot be increased through overcommit.
 
 ## Resolution
 
@@ -169,6 +176,27 @@ For each resource, the smallest hard value is the one that blocks a new Pod. To 
 
 After an edit, compare `spec.hard` with `status.hard`: the quota controller updates `status.hard` shortly after `spec.hard` changes, and admission uses the new value once it is there.
 
+### Cause 9: CPU overcommit changes requests, not node capacity or the license limit
+
+1. Check the node's allocatable CPU and memory and the requests already allocated:
+
+   ```bash
+   kubectl get nodes -o custom-columns=NAME:.metadata.name,ALLOCATABLE:.status.allocatable.cpu
+   kubectl describe nodes | grep -A8 "Allocated resources"
+   ```
+
+2. To inspect a namespace-specific overcommit setting, read the resource ratio object:
+
+   ```bash
+   kubectl get namespaceresourceratio.resource.alauda.io -n <namespace> -o yaml
+   ```
+
+3. In **Project Management**, open the namespace and choose **Actions** > **Update Overcommit**. Select **Inherit from Cluster** to use the cluster ratio, select **Custom** to enter a ratio greater than 1, or leave it empty to disable namespace overcommit. The setting changes the request calculated for new Pods; recreate existing Pods if they must be evaluated with the new request.
+
+   > **Warning:** Changing the overcommit ratio changes admission and scheduling requests for subsequently created or recreated Pods; it does not increase physical capacity. Change it only after confirming the intended ratio and keep the previous value for rollback.
+
+The platform license CPU limit is still the actual CPU total of all cluster nodes and is not oversubscribed.
+
 ## Diagnostic Steps
 
 1. Decide whether the question is about enforcement or display. List the quota objects and the project quota:
@@ -189,7 +217,7 @@ After an edit, compare `spec.hard` with `status.hard`: the quota controller upda
 
    A cap at 1000 that the console cannot change: Cause 3. More Pods listed than `status.used.pods`, the extra ones `Completed`: Cause 4.
 
-3. For allocation questions, compare the sum of project quotas with cluster capacity (Cause 5), and node `Capacity` with `Allocatable` and the kubelet reserve (Cause 6).
+3. For allocation questions, compare the sum of project quotas with cluster capacity (Cause 5), and node `Capacity` with `Allocatable` and the kubelet reserve (Cause 6). For a question about a 100-vCPU node scheduling a larger limit, compare the Pod's request, not its limit, with the node's remaining allocatable resources (Cause 9).
 
 4. For placement of business Pods, list node taints:
 

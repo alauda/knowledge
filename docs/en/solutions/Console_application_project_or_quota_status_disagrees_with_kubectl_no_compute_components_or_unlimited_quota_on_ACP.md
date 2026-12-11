@@ -73,6 +73,10 @@ In **Application Management** > **Native Applications**, a Helm Chart applicatio
 
 The project is displayed as abnormal. One of the clusters bound to the project is abnormal and has already been deleted from the platform, but the project still lists it. The binding was not removed before the cluster was deleted, so the project keeps reporting the missing cluster.
 
+### Cause 10: leftover Tekton CRDs block quota reconciliation
+
+ResourceQuota usage or limits remain stale, or a newly imported namespace shows unlimited quota after an update. The `kube-controller-manager` log contains `timed out waiting for quota monitor sync`. Tekton is no longer used, but its CRDs remain. The leftover Tekton resources can keep the controller from completing quota reconciliation, so the ResourceQuota status and console display do not update.
+
 ## Resolution
 
 ### Cause 1: metis cannot impersonate groups, so native applications show no compute components
@@ -223,6 +227,33 @@ Return the damaged `global` node to `Ready` with the repair its fault requires, 
 
 3. Refresh the project details. The project displays normally. Remove a cluster from its projects before deleting the cluster to avoid this state.
 
+### Cause 10: leftover Tekton CRDs block quota reconciliation
+
+1. Confirm the quota-controller signature and identify leftover Tekton CRDs:
+
+   ```bash
+   kubectl -n kube-system get pods | grep kube-controller-manager
+   kubectl -n kube-system logs <kube-controller-manager-pod> --tail=200 | grep 'timed out waiting for quota monitor sync'
+   kubectl get crd -o name | grep -i tekton
+   ```
+
+2. Confirm that Tekton is no longer used. Save each confirmed leftover CRD before removal:
+
+   ```bash
+   kubectl get crd <tekton-crd> -o yaml > <tekton-crd>.before.yaml
+   ```
+
+   > **Warning:** Deleting a CRD deletes the custom resources of that kind and can remove Tekton pipeline definitions and run history. Do this only when Tekton has been uninstalled and the listed CRDs are confirmed leftovers. Rollback requires restoring the CRD and any backed-up custom resources; do not delete a CRD merely because quota is stale.
+
+3. Delete only the confirmed leftover Tekton CRDs, then wait for the quota controller to resynchronize:
+
+   ```bash
+   kubectl delete crd <tekton-crd>
+   kubectl get resourcequota -A
+   ```
+
+4. Confirm that `timed out waiting for quota monitor sync` no longer recurs and that `status.used` and `status.hard` reflect the current objects. The quota page should then show the updated values.
+
 ## Diagnostic Steps
 
 Print the object the page is accusing, then match the signature:
@@ -243,6 +274,7 @@ ProjectNamespaceConflict 409                               -> Cause 6
 quota update fails and a global node is NotReady           -> Cause 7
 Helm Chart application shows 0/0, metis lacks impersonate users -> Cause 8
 project abnormal, a bound cluster no longer exists         -> Cause 9
+quota monitor sync times out and unused Tekton CRDs remain -> Cause 10
 ```
 
 A business cluster that shows 0 nodes because `global` cannot reach its API server is covered in [Console is inaccessible or a business cluster shows 0 nodes because global cannot reach an API server on ACP](Console_is_inaccessible_or_a_business_cluster_shows_0_nodes_because_global_cannot_reach_an_API_server_on_ACP.md).

@@ -73,6 +73,10 @@ Adding nodes for a new workload cluster fails because the node cannot access the
 
 The existing cluster has IPv6 enabled (Kube-OVN), and the add form was submitted with only the IPv4 address. New nodes also need working IPv6 on the OS, and the same NIC, VLAN, bond, route, and Kube-OVN mode as the nodes already in the cluster.
 
+### Cause 8: Calico CAPI validation requires the configured default interface
+
+A CAPI-created workload cluster that uses Calico can reject a node whose interface differs from the configured default, for example when the cluster is configured for `bond1` and the new node uses `eth0`. The node page then reports `找不到对应默认网卡` (the configured default network interface was not found). The validation is performed by `cluster-api-provider-alauda-apiservice`; Calico must also be configured to autodetect an interface that exists on the nodes.
+
 ## Resolution
 
 ### Cause 1: CRI directory check: /var is mounted nosuid or nodev
@@ -204,12 +208,40 @@ Load a license whose quota covers the total CPU after the add, using the feature
 
 ### Cause 7: an IPv6 or dual-stack cluster add did not collect an IPv6 address
 
-Give the new host a real IPv6 address and the same interface layout as its peers, and fill the IPv6 field in the add form. The Kube-OVN mode (overlay or underlay, and the tunnel NIC) has to match the cluster. Skipping the IPv6 field does not add an IPv4-only node to an IPv6-enabled cluster. Before a dual-stack scale-out, plan system IPv6 support, the IPv6 address, routes, NIC, VLAN, bond, and Kube-OVN mode consistent with the existing nodes.
+Give the new host a real IPv6 address and the same interface layout as its peers, and fill the IPv6 field in the add form. The Kube-OVN mode (overlay or underlay, and the tunnel NIC) has to match the cluster. Skipping the IPv6 field does not add an IPv4-only node to an IPv6-enabled cluster. Before a dual-stack scale-out, plan system IPv6 support, the IPv6 address, routes, NIC, VLAN, bond, and Kube-OVN mode consistent with the existing nodes. Run the `init.sh` script for the same ACP version on the new host before adding it.
 
 ```bash
 ip -br addr
 ip -6 route
+sudo bash ./init.sh
 ```
+
+### Cause 8: Calico CAPI validation requires the configured default interface
+
+1. Confirm the checker and Calico DaemonSet, and identify the namespace that contains `calico-node`:
+
+   ```bash
+   kubectl -n cpaas-system get deployment cluster-api-provider-alauda-apiservice -o yaml
+   kubectl get ds -A | grep calico-node
+   ```
+
+2. When the add-node failure is exactly `找不到对应默认网卡` and the new node has a different valid interface, skip only the network-device checker:
+
+   > **Warning:** This changes node admission validation and the Deployment rollout can briefly interrupt the checker. Apply it only when the default-interface mismatch is confirmed. Rollback: remove the `SKIP_CHECKERS` environment variable or restore its previous value.
+
+   ```bash
+   kubectl -n cpaas-system set env deployment/cluster-api-provider-alauda-apiservice SKIP_CHECKERS=VALIDATE_NETWORK_DEVICE
+   ```
+
+3. Configure Calico to autodetect the interfaces that actually carry node addresses. Keep every interface used by existing nodes and add the new interface:
+
+   > **Warning:** Updating `calico-node` rolls the networking DaemonSet and can temporarily interrupt Pod networking on each node as its Pod is replaced. Apply it only after confirming the interface names. Rollback: restore the previous `IP_AUTODETECTION_METHOD` value.
+
+   ```bash
+   kubectl -n <calico-namespace> set env daemonset/calico-node IP_AUTODETECTION_METHOD='interface=^(bond1|eth0)$'
+   ```
+
+4. Add the node again and confirm that the validation passes and Calico selects an address from the intended interface.
 
 ## Diagnostic Steps
 
@@ -236,4 +268,5 @@ ip -br addr
 - `decode ca cert` at `EnsureJoin`: Cause 5.
 - `<global-domain>:11443` or `<global-master>:6443` unreachable from a new-cluster node: Cause 6.
 - IPv6-enabled cluster and the add form has no IPv6 address: Cause 7.
+- The CAPI checker reports `找不到对应默认网卡` while the new node uses a different valid interface, and Calico's autodetection does not include it: Cause 8.
 - `访问镜像仓库地址` (registry access) while the registry port answers from the node: see "Node add check reports the platform image registry unreachable although the registry port is open on ACP".

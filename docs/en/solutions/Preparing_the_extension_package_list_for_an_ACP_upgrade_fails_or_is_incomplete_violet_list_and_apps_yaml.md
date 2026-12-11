@@ -50,7 +50,9 @@ The same gap applies to the DevOps v3.20 upgrade: the `Alauda DevOps Nexus v3` a
 
 ### Cause 5: After 3.16 to 4.0.12 the package list must not be taken from app.yaml
 
-For the upgrade from ACP 3.16.x to 4.0.12, the package list is not retrieved through `app.yaml`. The packages for that upgrade come from the dedicated `ACP Upgrade from v3.x to v4.x` batch-download scenario. `violet list` reads the application list already present in the environment and is the inventory to compare against that download set; plain `violet list` also includes packages that are uploaded but not installed. Later upgrades that start on 4.0 or later do import `apps.yaml` on the Post-ACP v4.0 Upgrades page (Cause 1). No cause is known for the `violet list` failure on 3.16.2; `violet list` works on a 3.16 `global` control-plane node with the violet client that matches the target version.
+For the upgrade from ACP 3.16.x to 4.0.12, the package list is not retrieved through `app.yaml`. The packages for that upgrade come from the dedicated `ACP Upgrade from v3.x to v4.x` batch-download scenario. `violet list` reads the application list already present in the environment and is the inventory to compare against that download set; plain `violet list` also includes packages that are uploaded but not installed. Later upgrades that start on 4.0 or later do import `apps.yaml` on the Post-ACP v4.0 Upgrades page (Cause 1).
+
+ACP 3.16 uses the v2.0 Violet workflow and does not provide the 4.x `list` subcommand. Running a 4.x client such as v4.2.16 against ACP 3.16 can return `Error: the server could not find the requested resource` because the client requests a resource that is not available in that platform version.
 
 ### Cause 6: The published 4.0.7 extension package was missing plugins
 
@@ -63,6 +65,10 @@ Packages that are published but not installed do not affect the upgrade process,
 ### Cause 8: violet list returns null for every plugin before the upgrade to 4.3.3
 
 With the `violet` version used before the upgrade to 4.3.3, `violet list` outputs only the application catalog and does not show installation status, so the installed state comes back as `null`. This is expected and does not mean the plugins are uninstalled.
+
+### Cause 9: 4.3 log components remain at version 4.3.3 for later 4.3 upgrades
+
+The package versions for **Alauda Container Platform Log Collector** and **Alauda Container Platform Log Storage for ClickHouse** are 4.3.3. These components do not need to be upgraded when moving from ACP 4.3.1 to 4.3.2, and their 4.3.3 packages do not block or affect an upgrade to ACP 4.3.4. The 4.3 log components remain supported until ACP 4.3 reaches end of life.
 
 ## Resolution
 
@@ -112,13 +118,7 @@ kubectl get nodes -o custom-columns=NAME:.metadata.name,ARCH:.status.nodeInfo.ar
 
 ### Cause 5: After 3.16 to 4.0.12 the package list must not be taken from app.yaml
 
-Download the packages for the 3.16.x to 4.0.12 upgrade from the batch-download scenario `ACP Upgrade from v3.x to v4.x` (App Marketplace > Batch Download > Upgrade). On the environment being upgraded, list what is installed, on the first control-plane node of the `global` cluster and with the violet client that matches the target version:
-
-```bash
-violet list
-```
-
-Use that list as the bill of extension packages to download, leaving out rows for packages that are uploaded but not installed. If `violet list` still fails with the target-version client, contact Alauda support.
+Download the packages for the 3.16.x to 4.0.12 upgrade from the batch-download scenario `ACP Upgrade from v3.x to v4.x` (App Marketplace > Batch Download > Upgrade). Do not run the 4.x `violet list` workflow against ACP 3.16: the 3.16 Violet v2.0 workflow has no `list` subcommand. Upload packages with the Violet client downloaded for the target workflow from the Alauda Customer Portal.
 
 ### Cause 6: The published 4.0.7 extension package was missing plugins
 
@@ -164,6 +164,10 @@ If the file is written and the plugins still show `null`:
 1. Record the installed plugins and their versions from Cluster Plugins on the `global` cluster. That list is the inventory for the upgrade.
 2. After the platform is upgraded to 4.3.3, run the inventory again with the `violet` client that matches 4.3.3.
 
+### Cause 9: 4.3 log components remain at version 4.3.3 for later 4.3 upgrades
+
+Keep the 4.3.3 packages for **Alauda Container Platform Log Collector** and **Alauda Container Platform Log Storage for ClickHouse**. Do not treat the absence of a newer package as an upgrade blocker for ACP 4.3.4. The components remain supported through the ACP 4.3 support period.
+
 ## Diagnostic Steps
 
 ```bash
@@ -176,9 +180,10 @@ head -n 3 apps.yaml
 - Many versions per package after importing `apps.yaml`: Cause 2.
 - `logapi` / `logagent` missing, `log-center` missing from a scenario, or "no package for this version": Cause 3.
 - Target packages not yet released, self-uploaded plugins with no match, or packages required by a product upgrade document missing from the download site: Cause 4.
-- A 3.16 to 4.0.12 lookup that still depends on `app.yaml`: Cause 5.
+- A 3.16 to 4.0.12 lookup that still depends on `app.yaml`, or a 4.x Violet client reports `the server could not find the requested resource` against ACP 3.16: Cause 5.
 - Plugins still not listed after the whole extension package was pushed, because the archive does not contain them: Cause 6.
 - A request to take down published but not installed packages: Cause 7.
 - `null` for every plugin from `violet list` before the upgrade to 4.3.3, while Cluster Plugins shows plugins installed: Cause 8.
+- The 4.3.3 Log Collector or Log Storage for ClickHouse package appears absent while planning a 4.3.4 upgrade: Cause 9.
 
 When `violet list` returns nothing useful, also check what the command covers and who runs it. `violet list` lists extensions with the Aligned or Agnostic life cycle (cluster plugins of those types, installed operators, and Helm chart applications); Core plugins follow the cluster upgrade and are never listed. The platform account must have role property `System` and role name `platform-admin-system`; a `Custom` role cannot use the tool. Token-based inventory needs a recent `violet` client; older clients can fail with `failed to get user info from platform server`.
