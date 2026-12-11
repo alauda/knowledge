@@ -39,7 +39,7 @@ The browser holds cached static files or a session that expired while the tab wa
 
 ### Cause 2: the browser is older than the platform version supports
 
-The supported browser versions depend on the platform version; check the browser compatibility list in the documentation of the installed version. An older build causes client-side failures without a server error:
+The supported browser versions depend on the platform version; check the browser compatibility list in the documentation of the installed version. For ACP 4.2.1, the compatibility baseline provided for this symptom is Chrome 141 or later and Firefox 144 or later. An older build causes client-side failures without a server error:
 
 - **Create** does nothing, also in a private window of the same old browser;
 - a `platform.cfc` download fails on 4.3.1 in a browser below Chrome 145, while Edge succeeds;
@@ -67,7 +67,7 @@ No platform Pod restart is needed when F12 shows no 5xx and `cpaas-system` is Ru
 
 ### Cause 2: the browser is older than the platform version supports
 
-1. Read the browser version and its engine version on its **About** page and compare it with the compatibility list of the installed platform version.
+1. Read the browser version and its engine version on its **About** page and compare it with the compatibility list of the installed platform version. For ACP 4.2.1, use Chrome 141 or later or Firefox 144 or later as the documented baseline.
 2. Move the user to a current Google Chrome (or another browser from the list) and retry.
 3. For a slow console, capture a Network trace in the slow browser and in Chrome on the same client; fast API timings and a fast Chrome load point at the browser, not the platform.
 
@@ -105,6 +105,7 @@ Compare the PC clock and time zone with a PC that renders the charts, correct th
    Create is a dead click, platform.cfc fails, only File Transfer shown  -> Cause 2
    blank login page with 证书错误 in an old browser only                  -> Cause 2
    console slow in one browser, fast in Chrome on the same client       -> Cause 2
+   ACP 4.2.1 help search click does nothing in an old browser           -> Cause 2
    charts blank on one PC only                                          -> Cause 3
    all Pod logs empty, EXEC connection fails, kubectl logs has output   -> Cause 4
    every browser fails, F12 shows 500 or 502                            -> not this article

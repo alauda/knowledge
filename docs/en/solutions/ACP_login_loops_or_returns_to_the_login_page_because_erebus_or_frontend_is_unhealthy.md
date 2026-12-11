@@ -42,6 +42,10 @@ Clusters removed only from the platform UI can keep printing errors such as `clu
 
 When the CAS session is not logged in, platform login retries on its own, over and over, and after enough retries the console stops accepting logins. ALB entries for console APIs point at frontend, and frontend logs that it cannot connect to erebus, with the `connect: cannot assign requested address` and `superfluous response.WriteHeader` lines. Yet the `erebus` Service in `cpaas-system` (ports `443/TCP,6060/TCP`) has both Pods `1/1 Running` with no restarts, and `curl` to erebus succeeds. The cause is a socket leak in frontend, seen on v3.18.2. Restarting frontend restores login. A product fix is expected in a version after 4.4.
 
+### Cause 4: frontend has a directory-permission error after a machine power-off
+
+After a machine has been powered off for some time, frontend can start with a directory-mount permission error. The platform then cannot be accessed even though the problem is in the frontend Pod. Restarting the frontend Pod restores the platform.
+
 ## Resolution
 
 ### Cause 1: erebus is unhealthy and the console cannot finish login
@@ -118,6 +122,26 @@ When the CAS session is not logged in, platform login retries on its own, over a
    kubectl -n cpaas-system rollout status deploy/frontend
    ```
 
+### Cause 4: frontend has a directory-permission error after a machine power-off
+
+1. Check the frontend Pods and describe the Pod that started after the machine was powered on:
+
+   ```bash
+   kubectl get pod -n cpaas-system | grep frontend
+   kubectl describe pod -n cpaas-system <frontend-pod> | grep -i -A3 -B3 permission
+   ```
+
+   A directory-mount permission error after the machine was powered off matches this cause.
+
+2. Restart the frontend Pod.
+
+   > **Warning:** Deleting the `frontend` Pod makes the platform console unavailable until its replacement is Ready. Do this only when the directory-mount permission error is confirmed after the machine power-off. Rollback: wait for the Deployment to recreate the Pod; no configuration is changed.
+
+   ```bash
+   kubectl delete pod -n cpaas-system <frontend-pod>
+   kubectl rollout status deployment/frontend -n cpaas-system
+   ```
+
 ## Diagnostic Steps
 
 ```bash
@@ -128,4 +152,5 @@ kubectl logs -n cpaas-system deploy/frontend --tail=80
 - Redirect loop or return to the login page for both local and LDAP users; erebus cannot find cluster information, retries a deleted cluster with `Websocket Ping failed ... connection timed out`, or its Pod is abnormal: Cause 1.
 - erebus says no port is available or streams `Generate new reverse proxy for`, or erebus and archon log connection resets and write timeouts: Cause 2. Collect logs and `ss -s` output before restarting if the fault is still happening.
 - CAS retries for a long time, frontend logs `cannot assign requested address` toward erebus, the erebus Pods are healthy, and `curl` to erebus works: Cause 3. Restart frontend.
+- The machine was powered off, frontend has a directory-mount permission error, and restarting the frontend Pod restores access: Cause 4.
 - `kubectl get cls` on the global cluster shows a cluster abnormal: check whether the cluster kubeconfig Secrets have expired before restarting erebus or frontend.

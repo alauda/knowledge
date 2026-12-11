@@ -45,6 +45,14 @@ The create fails for a user bound to `project-admin-system` who is treated as ad
 
 CRDs are cluster-scoped, and roles created on the platform cannot be scoped to a single cluster, so a CRD permission on one cluster only cannot be granted through a platform role. It has to be managed as native RBAC with the kubeconfig of the target cluster.
 
+### Cause 6: the custom role lacks `create` on `roles` and `rolebindings`
+
+A user can create a Role in one environment but not another even when the platform versions match. The environments can have different custom role rules. If the role's `customRules` do not include the `roles` and `rolebindings` resources in the `rbac.authorization.k8s.io` API group with the `create` verb, creating those objects is forbidden.
+
+### Cause 7: namespace labels are checked by the namespace admission webhook
+
+A user can have permissions for every resource inside a namespace and still be unable to label the namespace. Namespace labels update the namespace object itself, so the request must be authorized to update the platform's namespace resource. The `default-namespace.auth.cpaas.io` admission webhook rejects the request when that namespace-level permission is missing, with an error such as `namespaces "<namespace>" is forbidden: user does not have permission to update namespace`.
+
 ## Resolution
 
 ### Cause 1: a multi-resource YAML pasted into the single-Deployment create entry is sent with API group `""`
@@ -132,6 +140,46 @@ kubectl create clusterrole crd-manage --verb=get,list,watch,create,update,patch 
 kubectl create clusterrolebinding <user>-crd-manage --clusterrole=crd-manage --user=<user>
 ```
 
+### Cause 6: the custom role lacks `create` on `roles` and `rolebindings`
+
+1. Check the permissions on the cluster where creation fails:
+
+   ```bash
+   kubectl auth can-i create roles.rbac.authorization.k8s.io -n <namespace> --as=<user>
+   kubectl auth can-i create rolebindings.rbac.authorization.k8s.io -n <namespace> --as=<user>
+   ```
+
+   Both commands return `no` when this cause applies.
+
+2. Add the missing rules to the custom role's `customRules` and apply the updated role configuration:
+
+   ```yaml
+   - apiGroups:
+       - rbac.authorization.k8s.io
+     resources:
+       - roles
+       - rolebindings
+     verbs:
+       - create
+   ```
+
+3. Retry creating the Role. If the Role creation also creates a RoleBinding, verify that both resources return `yes` from the checks in step 1.
+
+### Cause 7: namespace labels are checked by the namespace admission webhook
+
+1. Check the namespace-level authorization and reproduce the exact request:
+
+   ```bash
+   kubectl auth can-i patch namespaces --as=<user>
+   kubectl auth can-i update namespaces --as=<user>
+   kubectl label namespace <namespace> <label-key>=<label-value> --as=<user>
+   ```
+
+   A missing `update` result together with `default-namespace.auth.cpaas.io` and `does not have permission to update namespace` identifies this cause. The `--as` option requires an administrator credential; if the caller does not use impersonation, run the command using the affected user's kubeconfig.
+
+2. In **Platform Management** > **Resource Management** on the global cluster, search for `roletemplate`. Copy an administrator role, retain only the namespace permissions needed by the user, and include `patch` and `update` for the `acp-namespaces` resource.
+3. Bind the custom role to the user in the required project, then retry the label operation.
+
 ## Diagnostic Steps
 
 ```bash
@@ -146,5 +194,7 @@ kubectl get userbinding | grep <user>
 | `kafkatopics` forbidden in `platform.confluent.io` | Cause 3 |
 | `endpointslices` create fails, `ac auth` said allowed | Cause 4 |
 | CRD permissions needed on one cluster only | Cause 5 |
+| Role creation works in one same-version environment but `create` on `roles` or `rolebindings` is `no` in the other | Cause 6 |
+| Namespace label request is denied by `default-namespace.auth.cpaas.io` and says the user cannot update the namespace | Cause 7 |
 
 A native application that is created but shows no compute components, and whose YAML contained its own `kind: Application`, is covered in [Creating a custom application from YAML fails with applications.app.k8s.io already exists on ACP](Creating_a_custom_application_from_YAML_fails_with_applications.app.k8s.io_already_exists_on_ACP.md). A `403` that names `violates PodSecurity` is covered in [Pods are forbidden by the namespace Pod Security policy, or new namespaces stay restricted on ACP](Pods_are_forbidden_by_the_namespace_Pod_Security_policy_or_new_namespaces_stay_restricted_on_ACP.md).
