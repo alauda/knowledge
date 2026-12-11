@@ -52,6 +52,10 @@ Prometheus had been uninstalled and reinstalled, yet the backend Pods are much o
 
 In `cpaas-builtin-recording-rules`, group `cpaas-platform-node-rules` records `rate(node_cpu_seconds_total[2m])` as `node_cpu_irate5m` and defines `node_cpu_utilization` as `(1 - (avg by(vmcluster,instance,node_name,host_ip,node,ip) (node_cpu_irate5m{mode="idle"})) >= 0) or on() vector(0)`; group `cpaas-platform-cluster-rules` defines `cluster_cpu_utilization` as `avg by(vmcluster) (node_cpu_utilization)`. An empty `node_cpu_irate5m` is the break point.
 
+### Cause 6: a ratio expression has no samples when its counter has no events
+
+A JVM garbage-collection panel calculates an average duration by dividing the rate of a duration-sum counter by the rate of a duration-count counter. When the application has had no garbage-collection events in the query window, the denominator is zero and the ratio has no usable sample. The raw `jvm_gc_duration_count` series can be continuous, while the panel expression shows gaps. This is an expression problem, not a scrape gap, when other metrics remain continuous.
+
 ## Resolution
 
 ### Cause 1: vmselect query timeouts make record-rule evaluations fail
@@ -150,6 +154,42 @@ In `cpaas-builtin-recording-rules`, group `cpaas-platform-node-rules` records `r
 
 3. Query `node_cpu_irate5m` and `node_cpu_utilization` again; both return per-node series.
 
+### Cause 6: a ratio expression has no samples when its counter has no events
+
+1. Query the raw counters and the original ratio over the same window. Use the label set that identifies one JVM series, for example `k8s_pod_name`, `jvm_gc_name`, and `jvm_gc_action`:
+
+   ```promql
+   sum by (k8s_pod_name, jvm_gc_name, jvm_gc_action) (rate(jvm_gc_duration_count{k8s_namespace_name="<namespace>", vmcluster="<vmcluster>"}[2m]))
+   ```
+
+2. Make the ratio explicit for both states: calculate it only when the count rate is positive, and return zero when the count rate is exactly zero. Keep the `and`/`or` matching labels identical on both sides:
+
+   ```promql
+   (
+     sum by (k8s_pod_name, jvm_gc_name, jvm_gc_action) (
+       rate(jvm_gc_duration_sum{k8s_namespace_name="<namespace>", vmcluster="<vmcluster>"}[2m])
+     )
+     /
+     sum by (k8s_pod_name, jvm_gc_name, jvm_gc_action) (
+       rate(jvm_gc_duration_count{k8s_namespace_name="<namespace>", vmcluster="<vmcluster>"}[2m])
+     )
+   )
+   and on (k8s_pod_name, jvm_gc_name, jvm_gc_action)
+   (
+     sum by (k8s_pod_name, jvm_gc_name, jvm_gc_action) (
+       rate(jvm_gc_duration_count{k8s_namespace_name="<namespace>", vmcluster="<vmcluster>"}[2m])
+     ) > 0
+   )
+   or on (k8s_pod_name, jvm_gc_name, jvm_gc_action)
+   (
+     sum by (k8s_pod_name, jvm_gc_name, jvm_gc_action) (
+       rate(jvm_gc_duration_count{k8s_namespace_name="<namespace>", vmcluster="<vmcluster>"}[2m])
+     ) == 0
+   )
+   ```
+
+3. Reload the panel and test both an interval with GC events and an interval without them. The latter should show `0` rather than a gap.
+
 ## Diagnostic Steps
 
 1. Query a raw metric and its recorded metric over the same window. Raw continuous and recorded broken is this article. Both broken points to scraping or writing: see the related article in the Issue section, or the OOM cases in [Monitoring components OOMKilled or near their limits: vmagent, vmstorage, kube-state, Prometheus, vm-operator on ACP](Monitoring_components_OOMKilled_or_near_their_limits_vmagent_vmstorage_kube-state_Prometheus_vm-operator_on_ACP.md).
@@ -175,5 +215,6 @@ In `cpaas-builtin-recording-rules`, group `cpaas-platform-node-rules` records `r
    | Recording rules missing, `exporter-node` failed, no monitor AppRelease | 3 |
    | Recording rules missing after a reinstall, Prometheus Pods older than the reinstall | 4 |
    | Rules present, raw data current, recorded data empty after a `vmagent` restart | 5 |
+   | Raw JVM counters are continuous, but a sum-of-rates ratio has gaps when the count rate is zero | 6 |
 
 4. Every page empty with healthy components and a wrong clock on the computer running the browser is covered in [Monitoring dashboard panels are blank or drop to zero while the backend has data on ACP](Monitoring_dashboard_panels_are_blank_or_drop_to_zero_while_the_backend_has_data_on_ACP.md).

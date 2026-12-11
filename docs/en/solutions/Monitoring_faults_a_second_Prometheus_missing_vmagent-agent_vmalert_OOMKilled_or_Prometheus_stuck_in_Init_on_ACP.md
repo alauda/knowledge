@@ -4,6 +4,7 @@ kind:
 products:
   - Alauda Container Platform
 ProductsVersion:
+  - 3.12
   - 3.16.x
   - 4.2.x
   - 4.3.x
@@ -26,7 +27,7 @@ When the report names no specific row, run the first check in Diagnostic Steps b
 
 ### Cause 1: A second Prometheus makes the API server time out on prometheusrules
 
-Events and API server logs show `apiserver was unable to write a JSON response: http: Handler timeout` while serving `GET /apis/monitoring.coreos.com/v1/prometheusrules`. A Prometheus installed by an application team runs in the cluster next to the platform monitoring stack. That second Prometheus is what makes platform monitoring and the inspection data wrong. Removing it restores platform monitoring. The platform monitoring release in `cpaas-system` is not the one to remove.
+Events and API server logs show `apiserver was unable to write a JSON response: http: Handler timeout` while serving `GET /apis/monitoring.coreos.com/v1/prometheusrules`. A Prometheus Operator installed by an application team runs in the cluster next to the platform monitoring stack. Operators can watch overlapping `Prometheus`, `ServiceMonitor`, and `PrometheusRule` objects across namespaces; putting the second stack in another namespace does not prevent overlap when its selectors include platform objects. The resulting reconciliation and query load can leave collection empty or queries abnormal. Removing the application stack restores platform monitoring. The platform monitoring release in `cpaas-system` is not the one to remove.
 
 ### Cause 2: deployments.apps "vmagent-agent" not found
 
@@ -44,20 +45,27 @@ The monitoring component is reported abnormal and cannot start. The stack is Pro
 
 ### Cause 1: A second Prometheus makes the API server time out on prometheusrules
 
-1. Find the Prometheus instances that are not the platform release:
+1. Find every Prometheus Operator and Prometheus instance, including resources in other namespaces:
 
    ```bash
+   kubectl get deploy -A | grep -i prometheus-operator
    kubectl get prometheus -A
-   kubectl get deploy,sts -A | grep -i prometheus
+   kubectl get servicemonitor,prometheusrule -A
    ```
 
-2. Remove the application team's Prometheus.
+2. Inspect the application stack's selectors. A selector that matches the platform `ServiceMonitor` or `PrometheusRule` labels confirms overlapping ownership:
+
+   ```bash
+   kubectl get prometheus -A -o yaml | grep -n -A8 -E 'serviceMonitorSelector|ruleSelector'
+   ```
+
+3. Remove the application team's Prometheus and its operator.
 
    > **Warning:** Uninstalling that Prometheus stops the application team's metrics, rules and any dashboard that reads it. Precondition: the `Handler timeout` line is present, and you have identified the object by namespace and name as not belonging to the platform monitoring in `cpaas-system`. Rollback: reinstall it from the team's manifest. Leave the platform monitoring plugin in place.
 
    Uninstall it with the same method that installed it: the team's Helm release, or `kubectl delete` of their `Prometheus` and its operator.
 
-3. Check that `GET /apis/monitoring.coreos.com/v1/prometheusrules` answers again and that the inspection items that depend on platform monitoring clear.
+4. Check that `GET /apis/monitoring.coreos.com/v1/prometheusrules` answers again and that the inspection items that depend on platform monitoring clear.
 
 ### Cause 2: deployments.apps "vmagent-agent" not found
 

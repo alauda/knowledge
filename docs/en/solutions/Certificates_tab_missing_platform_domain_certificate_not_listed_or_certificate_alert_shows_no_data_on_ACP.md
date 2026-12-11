@@ -41,7 +41,7 @@ The platform domain certificate is not maintained in Certificate Management, so 
 
 ### Cause 3: on ACP 4.1 the certificate alert detail shows no data because cpaas-certificates-rule queries time out
 
-On ACP 4.1 the alert policy `cpaas-certificates-rule` also collects the expiry times of business certificates, which it should not do. The resulting query load makes the queries time out, so the alert detail does not refresh and shows no data. This is a known issue of 4.1. The alert itself can still be valid, so check the certificate directly.
+On ACP 4.1 the alert policy `cpaas-certificates-rule` also collects the expiry times of business certificates, which it should not do. The `certificate_expires_time` series can keep accumulating instead of being cleaned up. The resulting metric volume increases `vmalert` query pressure on `vmselect` and also increases collection and storage pressure, so monitoring queries become slow or time out and the alert detail does not refresh or shows no data. This is a known issue of 4.1. The alert itself can still be valid, so check the certificate directly.
 
 ### Cause 4: the notification shows raw {{ $labels.name }} placeholders because a custom notification template lacks the variables
 
@@ -89,6 +89,24 @@ To renew it, follow "Replace the platform access certificate in dex.tls on ACP".
 
 3. If `renewalTime` is in the future and the Certificate is Ready, the certificate renews automatically and the alert can be ignored. Otherwise handle the certificate with the article that matches its name (see "Platform certificate expiry alert for a cert-manager serving certificate that renews by itself on ACP").
 
+4. When the query is slow and `certificate_expires_time` is growing without limit, temporarily remove the certificate alert rule and its scrape target to reduce the load:
+
+   > **Warning:** Deleting the AlertRule disables certificate expiry alerting, and deleting the ServiceMonitor stops collection from `cluster-enhancer-apiserver`. Do this only when metric accumulation is confirmed and the certificate itself has been checked separately. Save both objects first. Rollback: reapply the saved YAML files.
+
+   ```bash
+   kubectl -n cpaas-system get alertrule cpaas-certificates-rule -o yaml > /tmp/cpaas-certificates-rule.before.yaml
+   kubectl -n cpaas-system get servicemonitor cluster-enhancer-apiserver -o yaml > /tmp/cluster-enhancer-apiserver-sm.before.yaml
+   kubectl -n cpaas-system delete alertrule cpaas-certificates-rule
+   kubectl -n cpaas-system delete servicemonitor cluster-enhancer-apiserver
+   ```
+
+   Verify that query latency and monitoring pressure decrease. Restore the objects after the underlying platform issue is addressed:
+
+   ```bash
+   kubectl apply -f /tmp/cpaas-certificates-rule.before.yaml
+   kubectl apply -f /tmp/cluster-enhancer-apiserver-sm.before.yaml
+   ```
+
 ### Cause 4: the notification shows raw {{ $labels.name }} placeholders because a custom notification template lacks the variables
 
 1. Confirm that the rule returns data: paste its expression into the monitoring query page.
@@ -117,3 +135,11 @@ To renew it, follow "Replace the platform access certificate in dex.tls on ACP".
    - Platform domain certificate not on Certificate Management: Cause 2.
    - Alert detail empty or not refreshing on 4.1: Cause 3.
    - Notification text shows `{{ $labels.name }}`: Cause 4.
+
+3. For Cause 3, count the certificate series and inspect the monitoring query latency:
+
+   ```promql
+   count({__name__="certificate_expires_time"})
+   ```
+
+   A continuously growing count together with slow queries supports the accumulation signature. If the count is normal, do not delete the alert rule or ServiceMonitor; continue with the other causes.
