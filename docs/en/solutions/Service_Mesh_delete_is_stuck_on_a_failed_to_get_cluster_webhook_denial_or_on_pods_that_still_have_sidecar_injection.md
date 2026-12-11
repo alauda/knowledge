@@ -25,6 +25,7 @@ A service mesh, or its gateway, will not uninstall and the console stays on dele
 
   The `servicemesh` can still show `Deployed`, and removing its `finalizers` is denied with the same message.
 - The ASM delete does not complete, and the `asm-operator` log reports that pods outside the mesh workloads being removed still have sidecar injection enabled. After that is fixed, `istio-operator` still does not go away.
+- The ASM delete waits for one of its namespaces to terminate. The namespace condition reports a discovery failure, and `kubectl get apiservice` shows an unavailable custom APIService whose backing service is no longer needed.
 
 `servicemesh` objects live on the `global` cluster as `asm.alauda.io/v1alpha1` in `cpaas-system`, and the object name is the business cluster name. An unused mesh whose ASM process consumes a lot of CPU is removed through this same uninstall path.
 
@@ -39,6 +40,10 @@ The mutating webhook configuration `servicemesh-v1alpha1-mutation` (webhook `mse
 ### Cause 2: other workloads still have sidecar injection enabled
 
 ASM is deleted only after sidecar injection is disabled on every pod that still has it. A workload outside the mesh, for example `ingress-nginx`, can carry the sidecar injection annotation on its pod template; `asm-operator` then waits indefinitely. After injection is turned off, a leftover `istio-operator` object can still hold the delete and has to be force-removed.
+
+### Cause 3: an unavailable custom APIService blocks namespace discovery
+
+Before deleting a namespace, the Kubernetes namespace controller discovers the namespaced resource types that might still contain objects. An unavailable aggregated APIService can make that discovery incomplete. The namespace then remains `Terminating`, which also leaves ASM deletion waiting. This cause applies only when the namespace condition reports `NamespaceDeletionDiscoveryFailure` and the unavailable APIService is a custom API that is no longer required.
 
 ## Resolution
 
@@ -144,6 +149,30 @@ Run these steps on the `global` cluster.
 
    Run only the line that matches the object left. The ASM delete should then complete. If the `servicemesh` on `global` is then denied with `failed to get cluster`, continue with Cause 1.
 
+### Cause 3: an unavailable custom APIService blocks namespace discovery
+
+1. Read the namespace conditions and list unavailable APIService objects:
+
+   ```bash
+   kubectl get namespace <asm-namespace> -o jsonpath='{range .status.conditions[*]}{.type}{": "}{.message}{"\n"}{end}'
+   kubectl get apiservice
+   kubectl describe apiservice <unavailable-apiservice>
+   ```
+
+   Continue only when the namespace reports `NamespaceDeletionDiscoveryFailure`, the named APIService is not `Available`, and its backing service belongs to a custom API that is no longer needed. If the backing service should still exist, restore that service instead of deleting the APIService.
+
+2. Back up and delete only the confirmed obsolete APIService:
+
+   > **Warning:** Deleting an APIService removes its aggregated API from the cluster and can break controllers or console features that use it. Do this only when the ASM namespace reports `NamespaceDeletionDiscoveryFailure` and the unavailable APIService is confirmed to be an obsolete custom API. Rollback: `kubectl apply -f /tmp/<unavailable-apiservice>.yaml` after restoring its backing service.
+
+   ```bash
+   kubectl get apiservice <unavailable-apiservice> -o yaml > /tmp/<unavailable-apiservice>.yaml
+   kubectl delete apiservice <unavailable-apiservice>
+   kubectl get namespace <asm-namespace>
+   ```
+
+   The namespace controller should resume discovery and finish deleting the namespace. Do not remove the namespace finalizer while an APIService discovery failure remains.
+
 ## Diagnostic Steps
 
 1. On `global`, check the mesh object, the cluster record, and the webhook:
@@ -154,15 +183,18 @@ Run these steps on the `global` cluster.
    kubectl get mutatingwebhookconfiguration servicemesh-v1alpha1-mutation
    ```
 
-2. On the business cluster, check what blocks `asm-operator`:
+2. On the business cluster, check what blocks `asm-operator` and inspect terminating namespaces:
 
    ```bash
    kubectl -n istio-system logs <asm-operator-pod> --tail=200 | grep -i -E 'sidecar|inject'
    kubectl get ns,istiooperator -A | grep -i istio-operator
+   kubectl get namespace <asm-namespace> -o jsonpath='{range .status.conditions[*]}{.type}{": "}{.message}{"\n"}{end}'
+   kubectl get apiservice
    ```
 
 | What you see | Cause |
 | --- | --- |
 | Delete denied by `mservicemesh.alauda.io` with `failed to get cluster` and the cluster record `not found` | 1 |
 | ASM delete hangs, `asm-operator` log names pods that are still injected (for example `ingress-nginx`), or `istio-operator` stays | 2 |
+| ASM waits for a terminating namespace, the namespace reports `NamespaceDeletionDiscoveryFailure`, and an obsolete custom APIService is unavailable | 3 |
 | `istio-system` keeps returning, or Istio Secret certificate alerts after Mesh v1 is gone | The leftover Mesh v1 article |

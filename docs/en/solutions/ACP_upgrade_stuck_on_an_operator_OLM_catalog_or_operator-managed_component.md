@@ -28,6 +28,7 @@ The platform upgrade waits on an operator-managed component and does not progres
 - `redis-operator` stays in processing on the upgrade page.
 - `rds-operator-updater` is stuck, or several components wait for the `rds-operator` upgrade.
 - Argo CD is not ready after `bash upgrade.sh` has completed.
+- An ACP 3.12 to 3.16 upgrade waits on ASM even though no service mesh is deployed or used. ASM remains abnormal in ARS after old ModuleInfo resources are removed.
 
 ## Root Cause
 
@@ -69,6 +70,10 @@ If the next operators then stall because their Pods cannot be created on a node,
 ### Cause 9: Argo CD is not ready after upgrade.sh completes
 
 `bash upgrade.sh` finished, but Argo CD is not ready. This state can be ignored at this point; start the `global` cluster upgrade directly. The cause of the not-ready state has not been determined, so check Argo CD again after the global upgrade.
+
+### Cause 10: ProductBase still marks Service Mesh as installed after ASM was removed
+
+During an ACP 3.12 to 3.16 upgrade, no ServiceMesh instance is deployed, but ASM remains abnormal in ARS and blocks the upgrade. `ProductBase.spec.serviceMesh.install` still marks the product as installed. Setting that field to `false` tells the platform to uninstall the unused ASM product state.
 
 ## Resolution
 
@@ -222,6 +227,32 @@ kubectl get pods -A | grep -i argocd | grep -Ev 'Running|Completed'
 
 If the Argo CD `minfo` is Failed after the global upgrade and the ARS error names an operator build other than the one in the upgrade package, use Cause 3.
 
+### Cause 10: ProductBase still marks Service Mesh as installed after ASM was removed
+
+Confirm that no service mesh is deployed and read the installation flag:
+
+```bash
+kubectl get servicemesh -A
+kubectl get productbases.product.alauda.io base \
+  -o jsonpath='{.spec.serviceMesh.install}{"\n"}'
+kubectl get minfo | grep -i asm
+kubectl get ars -A | grep -i asm
+```
+
+Continue only when no ServiceMesh instance exists, ASM is unused, and the flag is `true` while the upgrade waits on ASM.
+
+> **Warning:** Setting `spec.serviceMesh.install` to `false` removes the ASM product state and stops any mesh function that still depends on it. Do this only when no ServiceMesh instance is deployed and ASM is confirmed unused. Back up ProductBase first. Rollback: set the field back to `true`; this can reinstall ASM and does not restore deleted mesh configuration.
+
+```bash
+kubectl get productbases.product.alauda.io base -o yaml > /tmp/productbase-base.yaml
+kubectl patch productbases.product.alauda.io base --type=merge \
+  -p '{"spec":{"serviceMesh":{"install":false}}}'
+kubectl get productbases.product.alauda.io base \
+  -o jsonpath='{.spec.serviceMesh.install}{"\n"}'
+```
+
+The last command should print `false`. Watch the ASM ARS state and the upgrade page; the ASM block should clear after reconciliation.
+
 ## Diagnostic Steps
 
 1. Note the component the upgrade page waits on, and whether it is installed through OLM (a CatalogSource, an operator package, or a CSV).
@@ -249,6 +280,7 @@ If the Argo CD `minfo` is Failed after the global upgrade and the ARS error name
 | `redis-operator` processing, new-version banner in OperatorHub, Subscription `installPlanApproval: Manual` | 7 |
 | `rds-operator-updater` stuck, or several components waiting for `rds-operator` | 8 |
 | Argo CD not ready right after `bash upgrade.sh`, before the global upgrade | 9 |
+| ACP 3.12 to 3.16 upgrade waits on ASM, no ServiceMesh exists, and `ProductBase.spec.serviceMesh.install` is `true` | 10 |
 
 4. After the change, the operator's CSV should reach `Succeeded`, the ARS should become Ready, and the upgrade page should move to the next stage.
 
