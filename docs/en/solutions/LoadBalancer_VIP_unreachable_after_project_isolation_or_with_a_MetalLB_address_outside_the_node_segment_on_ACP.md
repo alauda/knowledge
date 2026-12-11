@@ -31,6 +31,12 @@ The cluster network policy introduced in ACP 4.2 is based on `AdminNetworkPolicy
 
 In MetalLB layer 2 mode, a node answers ARP for the VIP on its own network, so the external address pool must be Layer 2 reachable from the nodes that announce it. When the nodes have their addresses in one `/24` and the MetalLB address is in a different `/24` that the nodes are not attached to, no node can answer for the VIP and it is unreachable from other networks. This is not a firewall problem; compare the VIP with the node segment before requesting firewall changes.
 
+### Cause 3: `externalTrafficPolicy: Local` and MetalLB announce from different nodes
+
+In Layer 2 mode, a Gateway `LoadBalancer` Service created with `externalTrafficPolicy: Local` can send traffic only to an Envoy Pod on the node that receives the traffic. MetalLB can announce the VIP only from eligible speaker nodes. If MetalLB is restricted to nodes on the VIP's Layer 2 network but the Gateway's Envoy Pod is scheduled on a different node, no eligible node has a local endpoint for the VIP. MetalLB may repeatedly announce and withdraw the VIP, and external clients cannot reach it.
+
+This is different from a request sent to the VIP by a cluster node that has no local Envoy Pod: that request is expected to fail in `Local` mode even when external access is healthy.
+
 ## Resolution
 
 ### Cause 1: with isolation between projects, LoadBalancer traffic arrives from the join subnet
@@ -88,6 +94,53 @@ curl -kv --max-time 5 https://<new-vip>:443/ -o /dev/null
 ```
 
 Test the new address from a global node before re-running the integration. If the integration uses a domain name held in a CoreDNS host record, point that record at the new address; see "CoreDNS Host Alias records do not take effect because a ResourcePatch removes data hosts from cpaas-coredns on ACP".
+
+### Cause 3: `externalTrafficPolicy: Local` and MetalLB announce from different nodes
+
+1. Confirm the Service policy, the Envoy Pod's node, and the nodes selected for the MetalLB `L2Advertisement`:
+
+   ```bash
+   kubectl get svc -A -l gateway.envoyproxy.io/owning-gateway-name=<gateway-name> -o wide
+   kubectl get pod -A -l gateway.envoyproxy.io/owning-gateway-name=<gateway-name> -o wide
+   kubectl get l2advertisement -A -o yaml
+   kubectl get nodes --show-labels
+   ```
+
+2. Align the Gateway data plane with the nodes that can announce the VIP. Add a node selector to the Gateway's companion `EnvoyProxy` under `spec.provider.kubernetes.envoyDeployment.pod.nodeSelector`, using a label shared by the eligible nodes.
+
+   > **Warning:** Impact: changing the selector recreates or moves the Envoy Pod and can interrupt Gateway traffic while the new Pod starts. Precondition: only after confirming that the VIP is announced by the selected MetalLB nodes and that those nodes are connected to the VIP's Layer 2 network. Rollback: restore the previous `nodeSelector` from the exported `EnvoyProxy`.
+
+   ```bash
+   kubectl get envoyproxy <envoyproxy-name> -n <gateway-namespace> -o yaml > envoyproxy.before.yaml
+   kubectl patch envoyproxy <envoyproxy-name> -n <gateway-namespace> --type='merge' -p '{
+     "spec": {
+       "provider": {
+         "kubernetes": {
+           "envoyDeployment": {
+             "pod": {
+               "nodeSelector": {
+                 "<node-label-key>": "<node-label-value>"
+               }
+             }
+           }
+         }
+       }
+     }
+   }'
+   kubectl get pod -A -l gateway.envoyproxy.io/owning-gateway-name=<gateway-name> -o wide
+   ```
+
+   Use the existing labels that select the MetalLB-eligible nodes; do not replace the complete `EnvoyProxy` object with a partial manifest.
+
+3. If the eligible nodes are not already selected by MetalLB, configure the relevant `L2Advertisement.spec.nodeSelectors` to include only nodes connected to the VIP's Layer 2 network. Check the speaker logs and then test the VIP from an external client:
+
+   ```bash
+   kubectl get l2advertisement -A -o yaml
+   kubectl logs -n <metallb-namespace> <speaker-pod> --tail=100
+   curl -kv --max-time 10 https://<vip>:443/ -o /dev/null
+   ```
+
+4. If cluster nodes must access the VIP regardless of where the Envoy Pod runs, change the Gateway-associated `EnvoyProxy` Service policy to `Cluster` instead. This allows cross-node forwarding but does not preserve the same source-IP behavior as `Local`; use the Service `ClusterIP` or DNS name for in-cluster clients when possible.
 
 ## Diagnostic Steps
 
