@@ -5,6 +5,7 @@ kind:
   - Solution
 ProductsVersion:
   - '4.2'
+  - '4.3'
   - '4.4'
   - '4.5'
 id: KB261200014
