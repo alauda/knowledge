@@ -5,6 +5,7 @@ kind:
    - How To
 ProductsVersion:
    - 4.x
+id: KB261200017
 ---
 
 # How to Pre-pull Images to Nodes with ImagePullJob
