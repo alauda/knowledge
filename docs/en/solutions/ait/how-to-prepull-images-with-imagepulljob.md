@@ -24,16 +24,46 @@ On each target node, one pre-pull Pod pulls all images in `spec.image` and exits
 Use cases:
 
 - Pull the images of a new version to the nodes before an upgrade or a release.
-- Pull the new version of an application to the nodes where that application runs (`podSelector`).
+- Pull the new version of an application to the nodes where that application runs (`podSelector`). `podSelector` matches only Pods in the namespace of the job.
 - Pull images to newly added nodes. This works only for nodes that join while the job is running. Nodes that join after the job finishes are not covered, so an `ImagePullJob` cannot keep pre-pulling images to every new node.
 
-## Prerequisites
+## Prerequisites \{#prerequisites}
 
-| Item | Requirement | Check |
-|---|---|---|
-| sentry is installed | sentry is installed in the cluster, and the ImagePullJob CRDs exist. | `kubectl get crd imagepulljobs.operator.alauda.io broadcastjobs.operator.alauda.io` |
-| The namespace allows `hostNetwork` | The pre-pull Pods always use `hostNetwork: true` and set no resources. A namespace that enforces the Pod Security Admission `baseline` or `restricted` level rejects them. Use a namespace at the `privileged` level, such as `cpaas-system`. | `kubectl get ns <ns> --show-labels \| grep pod-security` |
-| Pull credentials | For a private registry, create a Secret of type `kubernetes.io/dockerconfigjson` in the **same namespace** as the job. Not needed when containerd on the nodes already has the registry credentials, or when the registry allows anonymous pulls. | `kubectl -n <ns> get secret <name>` |
+### sentry Is Installed
+
+sentry is the platform component that runs `ImagePullJob` and `BroadcastJob`. Check that its CRDs exist:
+
+```bash
+kubectl get crd imagepulljobs.operator.alauda.io broadcastjobs.operator.alauda.io
+```
+
+Continue when both CRDs are listed. If the command prints `NotFound`, sentry is not installed correctly in this cluster; contact technical support.
+
+### The Namespace Allows `hostNetwork`
+
+The pre-pull Pods always use `hostNetwork: true`. A namespace that enforces the Pod Security Admission `baseline` or `restricted` level rejects them. Check the level of the namespace:
+
+```bash
+kubectl get ns <ns> -o jsonpath='{.metadata.labels.pod-security\.kubernetes\.io/enforce}{"\n"}'
+```
+
+- `privileged`: continue.
+- Empty: the default level of the cluster applies, which is `privileged` unless an administrator changed it. Continue.
+- `baseline` or `restricted`: create the job in another namespace, such as `cpaas-system`.
+
+### Pull Credentials
+
+Skip this step when containerd on the nodes already has the registry credentials, or when the registry allows anonymous pulls. Otherwise, create a Secret in the **same namespace** as the job:
+
+```bash
+kubectl -n <ns> create secret docker-registry <pull-secret-name> \
+  --docker-server=<registry-address> \
+  --docker-username=<username> \
+  --docker-password=<password>
+kubectl -n <ns> get secret <pull-secret-name> -o jsonpath='{.type}{"\n"}'
+```
+
+Continue when the second command prints `kubernetes.io/dockerconfigjson`.
 
 ## ImagePullJob Template
 
@@ -51,12 +81,13 @@ spec:
 
   completionPolicy:
     type: Always                 # Must be set to Always explicitly
-    activeDeadlineSeconds: 1800  # Strongly recommended: overall timeout, in seconds
-    ttlSecondsAfterFinished: 600 # How long to keep the job after it finishes, in seconds
+    # Recommended, not required:
+    activeDeadlineSeconds: 1800  # Overall timeout, in seconds. Without it, a node that cannot pull keeps the job running
+    ttlSecondsAfterFinished: 86400 # The job, its Pods, and its results are deleted this many seconds after it finishes
 
   # ---------- Optional ----------
-  pullSecrets:
-    - global-registry-auth
+  # pullSecrets:                 # Secrets in the same namespace as the job
+  #   - <pull-secret-name>
 
   parallelism: "20%"             # Maximum number of nodes that pull at the same time: an integer or a percentage
 
@@ -69,13 +100,16 @@ spec:
         operator: In
         values: ["amd64"]
 
-  # podSelector:                 # Use either podSelector or nodeSelector; when both are set, only podSelector applies
+  # podSelector:                 # Use either podSelector or nodeSelector; when both are set, only podSelector applies.
+  #                              # Matches only Pods in the same namespace as the job
   #   matchLabels:
   #     app: foo
 
   tolerations:
     - operator: Exists           # Tolerate all taints: includes master nodes and cordoned nodes
 ```
+
+If the application runs in another namespace, either create the job in that namespace, provided that it [allows `hostNetwork`](#prerequisites), or select the nodes with `nodeSelector`.
 
 ## Procedure
 
@@ -98,7 +132,7 @@ kubectl -n cpaas-system get pod -l broadcastjob-name=$BCJ -o wide
 
 | `PHASE` | Meaning | Next step |
 |---|---|---|
-| `running` | In progress | Keep watching. |
+| `running` | In progress | Keep watching. If `SUCCEED` stops increasing, see [Find the Failed Nodes](#failed_nodes). |
 | `completed` | The Pods on all target nodes have finished | If `FAILED` is `0`, all nodes succeeded. Otherwise, see [Find the Failed Nodes](#failed_nodes). |
 | `failed` | `activeDeadlineSeconds` was exceeded, or the BroadcastJob is gone | See [Find the Failed Nodes](#failed_nodes) and [Troubleshooting](#troubleshooting). |
 
@@ -109,13 +143,16 @@ kubectl -n cpaas-system get pod -l broadcastjob-name=$BCJ -o wide
 kubectl -n cpaas-system get imagepulljob warmup-app-v2 -o jsonpath='{.status.failedNodes}{"\n"}'
 
 # Which image failed on a node: see the Events and the state of each image-N container
-kubectl -n cpaas-system get pod -l broadcastjob-name=$BCJ --field-selector spec.nodeName=<node> -o name
-kubectl -n cpaas-system describe pod <pod-name>
+BCJ=$(kubectl -n cpaas-system get broadcastjob -l imagepulljob-name=warmup-app-v2 -o jsonpath='{.items[0].metadata.name}')
+POD=$(kubectl -n cpaas-system get pod -l broadcastjob-name=$BCJ --field-selector spec.nodeName=<node> -o jsonpath='{.items[0].metadata.name}')
+kubectl -n cpaas-system describe pod $POD
 ```
 
 `status` reports results per node only. For the result of each image, check the Pod.
 
-To confirm on a node that an image is present:
+Check the Pods of nodes that cannot pull while the job is `running`. When `activeDeadlineSeconds` expires, the Pods that have not finished are deleted, and only the node names remain in `failedNodes`.
+
+To confirm that an image is present, log in to the target node, for example over SSH, and run as root:
 
 ```bash
 crictl images | grep <image-name>
@@ -131,10 +168,14 @@ The BroadcastJob and the pre-pull Pods are deleted with it. With `ttlSecondsAfte
 
 ### Run Again \{#run_again}
 
-Changes to the spec of a created job do not take effect. To change the images, the nodes, or the parallelism, or to retry the failed nodes, delete the job and create it again. To retry only the failed nodes, put the `failedNodes` into `nodeSelector.names`.
+Changes to the spec of a created job do not take effect. To change the images, the nodes, or the parallelism, or to retry the failed nodes, delete the job and create it again.
+
+1. Record the `failedNodes` if you want to retry only those nodes; see [Find the Failed Nodes](#failed_nodes).
+2. Copy `warmup-app-v2.yaml` to `warmup-app-v2-retry.yaml`, and edit the copy. To retry only the failed nodes, list them in `nodeSelector.names` and remove `podSelector`, because `podSelector` takes precedence.
+3. Delete the old job and create the new one. If `ttlSecondsAfterFinished` has already removed the old job, `--ignore-not-found` skips the deletion.
 
 ```bash
-kubectl -n cpaas-system delete imagepulljob warmup-app-v2
+kubectl -n cpaas-system delete imagepulljob warmup-app-v2 --ignore-not-found
 kubectl apply -f warmup-app-v2-retry.yaml
 ```
 
@@ -142,7 +183,7 @@ kubectl apply -f warmup-app-v2-retry.yaml
 
 ### Parallelism
 
-- `parallelism` limits the number of **nodes** that pull at the same time. Within a node, the kubelet settings `serializeImagePulls` and `maxParallelImagePulls` control how the images are pulled.
+- `parallelism` limits the number of **nodes** that pull at the same time.
 - There is no bandwidth or registry-level rate limit. When the registry is under pressure, lower `parallelism` or create the jobs in batches.
 - **A node that cannot pull keeps its slot.** With `parallelism: 5`, five nodes that cannot pull stall the whole job until `activeDeadlineSeconds` expires. Always set a timeout when you limit parallelism.
 - Recommended values: `10%` to `20%` for large clusters; a small fixed number, such as `5` to `10`, when the registry is slow.
@@ -153,7 +194,7 @@ kubectl apply -f warmup-app-v2-retry.yaml
 | Case | Recommendation |
 |---|---|
 | A few images from one reliable registry | Put them in one `ImagePullJob`. |
-| Many images, or you need the result of each image | Split them into several `ImagePullJob`s, one per image or per small group, so that one failed image does not fail the whole node. |
+| Many images, or you need the result of each image | Split them into several `ImagePullJob`s, one per image or per small group, so that one failed image does not mark the pre-pull Pod of the whole node as failed. |
 | Images from several registries that require authentication | List all Secrets in `pullSecrets`. |
 
 ## Troubleshooting \{#troubleshooting}
@@ -165,14 +206,15 @@ kubectl apply -f warmup-app-v2-retry.yaml
 | `TOTAL` is lower than expected, for example the master nodes are missing | Their taints are not tolerated | Add `tolerations: [{operator: Exists}]`. |
 | The job stays `running` | Some nodes are in `ImagePullBackOff` or `ErrImagePull`, and `activeDeadlineSeconds` is not set | Set a timeout and recreate the job. Run `describe pod` to find the cause: wrong image address or tag, failed authentication, or no network access. |
 | `ACTIVE` stays equal to the parallelism, and `SUCCEED` does not increase | Pods that cannot pull hold all the slots | As above. To change the parallelism, delete and recreate the job; see [Run Again](#run_again). |
-| Pod creation fails, and the Events say `violates PodSecurity` | The namespace enforces the PSA `baseline` or `restricted` level | Use a namespace at the `privileged` level. |
+| Pod creation fails, and the Events say `violates PodSecurity` | The namespace enforces the PSA `baseline` or `restricted` level | Use a namespace that allows `hostNetwork`; see [Prerequisites](#prerequisites). |
 | Authentication fails (`unauthorized` or `401`) | The `pullSecrets` are in another namespace, have the wrong type, or hold wrong credentials | `kubectl -n <ns> get secret <name> -o jsonpath='{.type}'` must print `kubernetes.io/dockerconfigjson`. |
 | The phase is `failed`, and the BroadcastJob no longer exists | `completionPolicy.type` is not `Always` | Set `type: Always`, then recreate the job. |
 | The phase is `completed`, but `FAILED` is greater than `0` | The Pods failed on some nodes | Find them as described in [Find the Failed Nodes](#failed_nodes), and retry them as described in [Run Again](#run_again). |
 | A change to the spec has no effect | Changes to the spec after creation do not take effect | Delete and recreate the job; see [Run Again](#run_again). |
 
-To check the sentry logs:
+To check the sentry logs, first find the namespace of sentry, and use it as `<sentry-ns>`:
 
 ```bash
+kubectl get deploy -A | grep -w sentry
 kubectl -n <sentry-ns> logs deploy/sentry | grep -Ei 'imagepulljob|broadcastjob'
 ```
