@@ -5,6 +5,7 @@ kind:
   - Solution
 ProductsVersion:
   - '4.2'
+  - '4.3'
   - '4.4'
   - '4.5'
 id: KB261200015
@@ -49,9 +50,9 @@ Related guides:
 <!-- factory:auto:supported-versions BEGIN -->
 | Item | Version |
 |---|---|
-| ACP | 4.2, 4.4, 4.5 |
+| ACP | 4.2, 4.3, 4.4, 4.5 |
 | Architectures | amd64 (x86_64), arm64 |
-| Network | IPv4 |
+| Network | IPv4 (single-stack IPv6 unsupported in v2.7.3) |
 | OpenBao (bundle / package) | v2.7.3 (`openbao-operator`, channel `alpha`) |
 | OpenBao server / agent | 2.7.3 (`openbao-helm` 0.30.8) |
 | Agent Injector (`vault-k8s`) | 1.7.6 (enabled by default) |
@@ -62,7 +63,8 @@ Related guides:
 
 ## Prerequisites
 
-- An ACP cluster at **4.2, 4.4, or 4.5** (`amd64` or `arm64`) with `cluster-admin` access.
+- An ACP cluster at **4.2, 4.3, 4.4, or 4.5** (`amd64` or `arm64`) on an IPv4 or IPv4-primary
+  dual-stack network, with `cluster-admin` access.
 - **At least 3 schedulable worker nodes**: the default Raft HA topology enforces required pod
   anti-affinity (`one server pod per node`). On fewer than 3 nodes, the third pod stays `Pending`.
 - A **default `StorageClass`** supporting `ReadWriteOnce` volumes (or plan to set
@@ -187,14 +189,22 @@ Related guides:
 - **Manual Shamir unseal by default**: any pod restart, node drain, or operator upgrade re-seals the
   restarted pod until unseal key holders unseal it again. For automatic unseal trade-offs, see
   [How to Configure Offline Unseal for OpenBao](./How_to_Configure_Offline_Unseal_for_OpenBao.md).
-- **IPv4 only**: verified on IPv4 networks; IPv6 single-stack and dual-stack listener behavior have
-  not been validated.
+- **IPv4 / IPv4-primary networks only (single-stack IPv6 unsupported in `v2.7.3`)**: verified on
+  IPv4 and dual-stack IPv4-primary pod networks (the default listener binds `[::]:8200`, serving
+  both IPv4 and IPv6 pod IPs on dual-stack pods). Single-stack IPv6 clusters are not supported in
+  `v2.7.3` because `BAO_API_ADDR` formats raw IPv6 pod IPs without brackets, and dual-stack Service
+  `ClusterIP` routing has not been end-to-end validated.
 - **Standalone / static-seal TLS verified; HA mTLS `retry_join` and `transit` auto-unseal unverified**:
   3-node Raft HA peer-to-peer mTLS and cross-cluster `transit` seal have not been end-to-end
   tested in this package.
 - **PKCS#11 HSM and cloud KMS external seals are not included** in the OpenBao `2.7.3` server
   image (moved to external plugins upstream in `2.7.0`).
-- **Kubernetes etcd encryption at rest** is out of scope of this package.
+- **Kubernetes etcd encryption at rest is not provided by this package**: encrypting Kubernetes
+  `Secret` and `ConfigMap` objects in `etcd` requires platform-level `kube-apiserver`
+  `EncryptionConfiguration` (control-plane configuration), not an application-level secrets manager.
+  OpenBao encrypts data inside its own Raft storage; any Kubernetes `Secret` synced into the cluster
+  by External Secrets Operator (or used to store a `static` unseal key) remains unencrypted in `etcd`
+  unless the platform enables `etcd` encryption separately.
 - **Pod Security `restricted` notes**: default server pods pass `restricted`; annotated workload pods
   using the default Agent Injector must configure `seccompProfile: RuntimeDefault` (or inject it via
   `vault.hashicorp.com/agent-init-json-patch`) in `restricted` namespaces; enabling optional CSI
