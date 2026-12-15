@@ -31,6 +31,7 @@ Use cases:
 
 | Item | Requirement | Check |
 |---|---|---|
+| sentry is installed | sentry is installed in the cluster, and the ImagePullJob CRDs exist. | `kubectl get crd imagepulljobs.operator.alauda.io broadcastjobs.operator.alauda.io` |
 | The namespace allows `hostNetwork` | The pre-pull Pods always use `hostNetwork: true` and set no resources. A namespace that enforces the Pod Security Admission `baseline` or `restricted` level rejects them. Use a namespace at the `privileged` level, such as `cpaas-system`. | `kubectl get ns <ns> --show-labels \| grep pod-security` |
 | Pull credentials | For a private registry, create a Secret of type `kubernetes.io/dockerconfigjson` in the **same namespace** as the job. Not needed when containerd on the nodes already has the registry credentials, or when the registry allows anonymous pulls. | `kubectl -n <ns> get secret <name>` |
 
