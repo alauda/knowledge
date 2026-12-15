@@ -120,14 +120,6 @@ To confirm on a node that an image is present:
 crictl images | grep <image-name>
 ```
 
-### Change the Parallelism of a Running Job \{#change_parallelism}
-
-Changes to the spec of an `ImagePullJob` do not take effect. To change the parallelism, patch the BroadcastJob:
-
-```bash
-kubectl -n cpaas-system patch broadcastjob $BCJ --type merge -p '{"spec":{"parallelism":"30%"}}'
-```
-
 ### Stop and Clean Up
 
 ```bash
@@ -138,7 +130,7 @@ The BroadcastJob and the pre-pull Pods are deleted with it. With `ttlSecondsAfte
 
 ### Run Again \{#run_again}
 
-To change the images or the nodes, or to retry the failed nodes, delete the job and create it again. To retry only the failed nodes, put the `failedNodes` into `nodeSelector.names`.
+Changes to the spec of a created job do not take effect. To change the images, the nodes, or the parallelism, or to retry the failed nodes, delete the job and create it again. To retry only the failed nodes, put the `failedNodes` into `nodeSelector.names`.
 
 ```bash
 kubectl -n cpaas-system delete imagepulljob warmup-app-v2
@@ -171,12 +163,12 @@ kubectl apply -f warmup-app-v2-retry.yaml
 | `TOTAL` is `0` and the phase stays `running` | No node matches: the selector matches nothing, a taint is not tolerated, or the node is cordoned; or `podSelector` matches no Pod in the job's namespace | Check the selector, add `tolerations`, and make sure that `podSelector` targets Pods in the same namespace as the job. |
 | `TOTAL` is lower than expected, for example the master nodes are missing | Their taints are not tolerated | Add `tolerations: [{operator: Exists}]`. |
 | The job stays `running` | Some nodes are in `ImagePullBackOff` or `ErrImagePull`, and `activeDeadlineSeconds` is not set | Set a timeout and recreate the job. Run `describe pod` to find the cause: wrong image address or tag, failed authentication, or no network access. |
-| `ACTIVE` stays equal to the parallelism, and `SUCCEED` does not increase | Pods that cannot pull hold all the slots | As above. If needed, delete the stuck Pods or raise the parallelism; see [Change the Parallelism of a Running Job](#change_parallelism). |
+| `ACTIVE` stays equal to the parallelism, and `SUCCEED` does not increase | Pods that cannot pull hold all the slots | As above. To change the parallelism, delete and recreate the job; see [Run Again](#run_again). |
 | Pod creation fails, and the Events say `violates PodSecurity` | The namespace enforces the PSA `baseline` or `restricted` level | Use a namespace at the `privileged` level. |
 | Authentication fails (`unauthorized` or `401`) | The `pullSecrets` are in another namespace, have the wrong type, or hold wrong credentials | `kubectl -n <ns> get secret <name> -o jsonpath='{.type}'` must print `kubernetes.io/dockerconfigjson`. |
 | The phase is `failed`, and the BroadcastJob no longer exists | `completionPolicy.type` is not `Always` | Set `type: Always`, then recreate the job. |
 | The phase is `completed`, but `FAILED` is greater than `0` | The Pods failed on some nodes | Find them as described in [Find the Failed Nodes](#failed_nodes), and retry them as described in [Run Again](#run_again). |
-| A change to the spec has no effect | Changes to the spec after creation do not take effect | Delete and recreate the job. To change only the parallelism, see [Change the Parallelism of a Running Job](#change_parallelism). |
+| A change to the spec has no effect | Changes to the spec after creation do not take effect | Delete and recreate the job; see [Run Again](#run_again). |
 
 To check the sentry logs:
 
