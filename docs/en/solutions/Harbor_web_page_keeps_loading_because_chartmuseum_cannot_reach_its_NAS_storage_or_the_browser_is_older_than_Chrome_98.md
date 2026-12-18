@@ -16,6 +16,7 @@ The Harbor web UI shows a loading spinner that never finishes, while every Harbo
 
 - Login works, but opening a project page keeps loading for a very long time.
 - The Harbor page stays on loading and never redirects to the login page. The API requests the page sends, as seen in the browser developer tools, return no obvious error.
+- The Harbor web page does not open at all through its IP address on Harbor 2.14, although every Harbor Pod is `Running`. The browser console shows `Uncaught SyntaxError: Unexpected token '{'`.
 
 ## Root Cause
 
@@ -28,6 +29,8 @@ This applies only to Harbor deployments that still include the chartmuseum compo
 ### Cause 2: the browser is older than Chrome 98
 
 The Harbor UI requires Chrome 98 or later. In an older browser the page cannot render: it keeps loading, never reaches the login page, and the API calls behind it succeed. Updating the browser restores access; no change on the cluster is needed.
+
+Harbor 2.14 builds its UI with Angular 16, which outputs ES2022 syntax. A browser with a Chrome kernel older than 94 cannot parse that code, so the page does not open and the browser console logs `Uncaught SyntaxError: Unexpected token '{'`.
 
 ## Resolution
 
@@ -59,7 +62,7 @@ The Harbor UI requires Chrome 98 or later. In an older browser the page cannot r
 ### Cause 2: the browser is older than Chrome 98
 
 1. Check the browser version before changing anything in Harbor: open `chrome://version` and read the major version.
-2. If it is lower than 98, update the browser to Chrome 98 or later (or open the same Harbor URL in such a browser).
+2. If it is lower than 98, update the browser to Chrome 98 or later (or open the same Harbor URL in such a browser). On Harbor 2.14 a Chrome kernel older than 94 fails with `Uncaught SyntaxError: Unexpected token '{'` in the browser console.
 3. Reload the Harbor URL. The login page appears. Do not restart Harbor Pods or edit the Harbor resource for this cause.
 
 ## Diagnostic Steps
@@ -99,6 +102,7 @@ The Harbor UI requires Chrome 98 or later. In an older browser the page cannot r
    | --- | --- |
    | Login works, the project page keeps loading, NAS timeouts only from the chartmuseum node | Cause 1 |
    | The page never reaches login, API requests show no error, the browser is older than Chrome 98 | Cause 2 |
+   | Harbor 2.14 page does not open, and the browser console shows `Uncaught SyntaxError: Unexpected token '{'` on a browser kernel older than Chrome 94 | Cause 2 |
    | The NFS export is reachable but has no free space | [Harbor unreachable or its PostgreSQL out of space because Harbor storage is full](Harbor_unreachable_or_its_PostgreSQL_out_of_space_because_Harbor_storage_is_full.md) |
    | The portal says the core service is unavailable instead of loading slowly | [Harbor core service unavailable or internal server error, stuck instance status, or Pods cycling after an edit](Harbor_core_service_unavailable_or_internal_server_error_stuck_instance_status_or_Pods_cycling_after_an_edit.md) |
 

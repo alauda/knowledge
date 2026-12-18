@@ -19,6 +19,7 @@ Vector forwards platform logs to a target outside the platform, such as an exter
 - The external Kafka topic is auto-created but stays empty.
 - The platform log page goes blank right after forwarding to Kafka was configured, while the external Kafka receives logs.
 - Platform log search fails after compute nodes were added, on a cluster that uses Vector forwarding.
+- Logs cannot be queried while the `vector` container of a `razor` pod repeats `ERROR source component_events_dropped:internal log is being suppressed to avoid flooding` and `ERROR source component_events_dropped:internal log has been suppressed <n> times`. The same log shows the Kafka sink failing with `MessageSizeTooLarge` and `Events dropped intentional=false count=1 reason="Service call failed. No retries or retries exhausted."`.
 - Ingress logs need to be forwarded to an OTLP endpoint.
 
 The in-cluster log pipeline can be healthy while the forwarding path is not. Vector runs as the `vector` container of the `razor` pod in `cpaas-system`. Its configuration is in Secret `cpaas-vector` (key `vector.yaml`), and changes to it may be carried by a resource patch (`rpch`).
@@ -58,6 +59,18 @@ Log search from the platform fails after compute nodes are added (for example 10
 ### Cause 6: Forwarding ingress logs to an OpenTelemetry endpoint
 
 Vector can forward ingress logs to an OTLP endpoint. The working setup reshapes each event into OTLP JSON (`resourceLogs`) with a `remap` transform. It sends the result through an `opentelemetry` sink over HTTP POST to the endpoint's `/v1/logs` path, with JSON encoding, `content-type: application/json`, and the TLS CA file. A wrong path on the endpoint side makes the delivery fail.
+
+### Cause 7: Logs cannot be queried because the external Kafka rejects messages with MessageSizeTooLarge
+
+Vector forwards the logs to an external Kafka, and the Kafka sink on the `razor` pod fails with:
+
+```text
+component_id=output_logs_kafka component_type=kafka ... error_type="request_failed" stage="sending" internal_log_rate_limit=true
+Events dropped intentional=false count=1 reason="Service call failed. No retries or retries exhausted."
+error=Some(KafkaError { (Message production error: MessageSizeTooLarge (Broker: Message size too large)) })
+```
+
+The batch that Vector sends to the external Kafka is larger than the maximum message size the external Kafka broker or topic accepts. The sink retries the batch, exhausts its retries and drops the events, so the `component_events_dropped` lines appear and the forwarded logs cannot be queried. Because the sink is stuck, writes to the in-cluster ClickHouse log storage also stall. The fix is on the destination Kafka side: raise its message-size limits so the batch is accepted.
 
 ## Resolution
 
@@ -211,6 +224,22 @@ sinks:
 
 Set `max_size` to the disk buffer size in bytes (1 GiB is 1073741824). The `protocol` block takes the options of Vector's `http` sink. Check the key placement against the Vector version in the `vector` container (`vector --version`), and run `vector validate` on the file before you apply it. Make sure the URI ends in `/v1/logs`.
 
+### Cause 7: Logs cannot be queried because the external Kafka rejects messages with MessageSizeTooLarge
+
+1. Confirm the rejection in the `vector` container log:
+
+   ```bash
+   kubectl -n cpaas-system logs <razor-pod> -c vector --tail=1500 | grep -E 'component_events_dropped|output_logs_kafka|MessageSizeTooLarge|Events dropped' -C3
+   ```
+
+   `MessageSizeTooLarge (Broker: Message size too large)` on the `output_logs_kafka` sink, followed by dropped events, matches this cause.
+
+2. On the external Kafka, check the broker `message.max.bytes` and the topic `max.message.bytes` of the forwarding topic. Kafka's default maximum message size is about 1 MiB; the platform log Kafka configuration uses at least `10485760` (10 MiB) for the log messages. If either limit is below the batches Vector sends, raise `message.max.bytes` on the brokers and `max.message.bytes` on the topic to at least `10485760`, and raise `replica.fetch.max.bytes` to the same value so replicas can fetch the larger batches.
+
+   > **Warning:** Changing the message-size limits on the external Kafka affects every producer and consumer that shares that cluster, and the procedure and restart impact depend on how that Kafka is deployed. Precondition: only when the `vector` log confirms `MessageSizeTooLarge` and the broker or topic limit is smaller than the batches being sent. Coordinate the change with the Kafka owner and save the current broker and topic configuration before the change; rollback is restoring the saved values.
+
+3. Watch the `vector` container log again. `MessageSizeTooLarge` and new `component_events_dropped` lines stop, and queries of the affected logs return data again.
+
 ## Diagnostic Steps
 
 1. Find the forwarding configuration and the Vector state:
@@ -232,6 +261,7 @@ Set `max_size` to the disk buffer size in bytes (1 GiB is 1073741824). The `prot
    | An empty platform page right after Kafka forwarding was added, while the external topic fills | Cause 4 |
    | Search that broke only after new nodes were added, on a cluster with forwarding | Cause 5 |
    | OTLP deliveries fail | Cause 6, check the URI path and the CA file |
+   | `component_events_dropped`, `MessageSizeTooLarge (Broker: Message size too large)` on `output_logs_kafka`, logs not queryable | Cause 7 |
 
 3. If `ALAUDA_LOG_TOPIC` lag is growing and forwarding is not configured, the forwarding path is not involved. See [Log Kafka lag from Elasticsearch write hot spots, breaker trips, IK analyzer errors, or too few partitions on ACP](./Log_Kafka_lag_from_Elasticsearch_write_hot_spots_breaker_trips_IK_analyzer_errors_or_too_few_partitions_on_ACP.md).
 
