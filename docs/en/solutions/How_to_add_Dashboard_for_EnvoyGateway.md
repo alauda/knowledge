@@ -1422,6 +1422,1302 @@ From **Platform Management**, go to **Operations Center** > **Monitor** > **Dash
 - `EnvoyGateway AdminSpace Control Panel Dashboard`
 - `EnvoyGateway AdminSpace Data Panel Dashboard`
 
+## Deploy Perses dashboards
+
+Perses dashboards are available on ACP 4.4 and later. Install **Alauda Container Platform Dashboard** in the target cluster, and ensure the Perses server and **Alauda Container Platform Dashboard Essentials** (`observe-api`) are running in the `global` cluster. See [Install Perses Dashboard Components](https://docs.alauda.io/container_platform/4.5/observability/monitor/install_monitor.html#install-perses-dashboard-components).
+
+Make sure ACP monitoring is collecting the component metrics in the target cluster, and use a kubeconfig with permission to create `PersesDashboard` resources in `cpaas-system`. The dashboards use the platform's `acp-observe` data source.
+
+### Step 1: Verify metric collection
+
+The Perses dashboards use the same control plane and proxy metrics as the existing dashboards. If both PodMonitor resources are already installed and being scraped, proceed to Step 2. If either resource is missing, save the following manifest as `envoy-gateway-podmonitors.yaml` and apply it. If the cluster already collects the same endpoints through other resources, reuse that configuration.
+
+```yaml
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  labels:
+    prometheus: kube-prometheus
+  name: envoy-gateway-controlplane-monitoring
+  namespace: "cpaas-system"
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: gateway-helm
+      control-plane: envoy-gateway
+  namespaceSelector:
+    any: true
+  podMetricsEndpoints:
+    - path: /metrics
+      interval: 15s
+      port: metrics
+---
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  labels:
+    prometheus: kube-prometheus
+  name: envoy-gateway-proxy-monitoring
+  namespace: "cpaas-system"
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: envoy
+      app.kubernetes.io/component: proxy
+      app.kubernetes.io/managed-by: envoy-gateway
+  namespaceSelector:
+    any: true
+  podMetricsEndpoints:
+    - path: /stats/prometheus
+      interval: 15s
+      port: metrics
+      relabelings:
+        - sourceLabels:
+            - __meta_kubernetes_pod_label_gateway_envoyproxy_io_owning_gateway_name
+          targetLabel: gateway
+        - sourceLabels:
+            - __meta_kubernetes_pod_label_gateway_envoyproxy_io_owning_gateway_namespace
+          targetLabel: gateway_namespace
+```
+
+```shell
+kubectl apply -f envoy-gateway-podmonitors.yaml
+```
+
+### Step 2: Create the Perses dashboard manifest
+
+Save the following content as `envoy-gateway-perses-dashboards.yaml`.
+
+```yaml
+apiVersion: perses.dev/v1alpha2
+kind: PersesDashboard
+metadata:
+  name: envoygateway-adminspace-control-panel-dashboard
+  namespace: cpaas-system
+  labels:
+    cpaas.io/dashboard.folder: container-platform
+    cpaas.io/dashboard.is.home.dashboard: 'false'
+    cpaas.io/dashboard.tag.applications: 'true'
+    cpaas.io/dashboard.tag.envoy: 'true'
+    cpaas.io/published: 'true'
+spec:
+  config:
+    display:
+      name: EnvoyGateway AdminSpace Control Panel Dashboard
+    duration: 1h
+    layouts:
+    - kind: Grid
+      spec:
+        items:
+        - content:
+            $ref: '#/spec/panels/0'
+          height: 7
+          width: 8
+          x: 0
+          'y': 0
+        - content:
+            $ref: '#/spec/panels/1'
+          height: 7
+          width: 8
+          x: 8
+          'y': 0
+        - content:
+            $ref: '#/spec/panels/2'
+          height: 7
+          width: 8
+          x: 16
+          'y': 0
+        - content:
+            $ref: '#/spec/panels/3'
+          height: 7
+          width: 8
+          x: 0
+          'y': 7
+        - content:
+            $ref: '#/spec/panels/4'
+          height: 7
+          width: 8
+          x: 8
+          'y': 7
+        - content:
+            $ref: '#/spec/panels/5'
+          height: 7
+          width: 8
+          x: 16
+          'y': 7
+        - content:
+            $ref: '#/spec/panels/6'
+          height: 7
+          width: 8
+          x: 0
+          'y': 14
+        - content:
+            $ref: '#/spec/panels/7'
+          height: 7
+          width: 8
+          x: 8
+          'y': 14
+        - content:
+            $ref: '#/spec/panels/8'
+          height: 7
+          width: 8
+          x: 16
+          'y': 14
+        - content:
+            $ref: '#/spec/panels/9'
+          height: 7
+          width: 8
+          x: 0
+          'y': 21
+        - content:
+            $ref: '#/spec/panels/10'
+          height: 7
+          width: 8
+          x: 8
+          'y': 21
+        - content:
+            $ref: '#/spec/panels/11'
+          height: 7
+          width: 8
+          x: 16
+          'y': 21
+        - content:
+            $ref: '#/spec/panels/12'
+          height: 7
+          width: 8
+          x: 0
+          'y': 28
+        - content:
+            $ref: '#/spec/panels/13'
+          height: 7
+          width: 8
+          x: 8
+          'y': 28
+        - content:
+            $ref: '#/spec/panels/14'
+          height: 7
+          width: 8
+          x: 16
+          'y': 28
+        - content:
+            $ref: '#/spec/panels/15'
+          height: 7
+          width: 12
+          x: 0
+          'y': 35
+        - content:
+            $ref: '#/spec/panels/16'
+          height: 7
+          width: 12
+          x: 12
+          'y': 35
+    panels:
+      '0':
+        kind: Panel
+        spec:
+          display:
+            name: Watch Depth by Runner
+          plugin:
+            kind: StatChart
+            spec:
+              calculation: last
+              format:
+                unit: decimal
+              thresholds:
+                mode: absolute
+                steps:
+                - color: green
+                  value: 0
+          queries:
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: ACPCourierQuery
+                spec:
+                  legendFormat: '{{runner}}'
+                  query: sum by(runner) (watchable_depth{namespace=~"$namespace"})
+      '1':
+        kind: Panel
+        spec:
+          display:
+            name: Subscribe Status
+          plugin:
+            kind: StatChart
+            spec:
+              calculation: last
+              format:
+                unit: decimal
+              thresholds:
+                mode: absolute
+                steps:
+                - color: green
+                  value: 0
+          queries:
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: ACPCourierQuery
+                spec:
+                  legendFormat: '{{runner}}/{{status}}'
+                  query: sum by(status,runner) (watchable_subscribe_total{namespace=~"$namespace"})
+      '10':
+        kind: Panel
+        spec:
+          display:
+            name: Applied Resources Status
+          plugin:
+            kind: TimeSeriesChart
+            spec:
+              visual:
+                display: line
+              yAxis:
+                format:
+                  unit: decimal
+          queries:
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: ACPCourierQuery
+                spec:
+                  legendFormat: '{{status}}'
+                  query: sum by(status) (resource_apply_total{namespace=~"$namespace"})
+      '11':
+        kind: Panel
+        spec:
+          display:
+            name: Resource Apply Duration
+          plugin:
+            kind: TimeSeriesChart
+            spec:
+              visual:
+                display: line
+              yAxis:
+                format:
+                  unit: seconds
+          queries:
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: ACPCourierQuery
+                spec:
+                  legendFormat: p99
+                  query: histogram_quantile(0.99, sum by(le) (rate(resource_apply_duration_seconds_bucket{namespace=~"$namespace"}[2m])))
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: ACPCourierQuery
+                spec:
+                  legendFormat: p90
+                  query: histogram_quantile(0.9, sum by(le) (rate(resource_apply_duration_seconds_bucket{namespace=~"$namespace"}[2m])))
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: ACPCourierQuery
+                spec:
+                  legendFormat: p50
+                  query: histogram_quantile(0.5, sum by(le) (rate(resource_apply_duration_seconds_bucket{namespace=~"$namespace"}[2m])))
+      '12':
+        kind: Panel
+        spec:
+          display:
+            name: Reconcile Errors
+          plugin:
+            kind: TimeSeriesChart
+            spec:
+              visual:
+                display: line
+              yAxis:
+                format:
+                  unit: decimal
+          queries:
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: ACPCourierQuery
+                spec:
+                  legendFormat: envoy-gateway/{{controller}}
+                  query: sum by(controller) (rate(controller_runtime_reconcile_errors_total{job=~".*/envoy-gateway-controlplane-monitoring",namespace=~"$namespace"}[2m]))
+      '13':
+        kind: Panel
+        spec:
+          display:
+            name: Resource Applies by Name
+          plugin:
+            kind: TimeSeriesChart
+            spec:
+              visual:
+                display: line
+              yAxis:
+                format:
+                  unit: decimal
+          queries:
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: ACPCourierQuery
+                spec:
+                  legendFormat: '{{name}}'
+                  query: sum by(name) (rate(resource_apply_total{namespace=~"$namespace"}[2m]))
+      '14':
+        kind: Panel
+        spec:
+          display:
+            name: Resource Deletes by Name
+          plugin:
+            kind: TimeSeriesChart
+            spec:
+              visual:
+                display: line
+              yAxis:
+                format:
+                  unit: decimal
+          queries:
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: ACPCourierQuery
+                spec:
+                  legendFormat: '{{name}}'
+                  query: sum by(name) (rate(resource_delete_total{namespace=~"$namespace"}[2m]))
+      '15':
+        kind: Panel
+        spec:
+          display:
+            name: Control Plane CPU Usage
+          plugin:
+            kind: TimeSeriesChart
+            spec:
+              visual:
+                display: line
+              yAxis:
+                format:
+                  unit: decimal
+          queries:
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: ACPCourierQuery
+                spec:
+                  legendFormat: '{{pod}}'
+                  query: sum by(namespace,pod) (container_cpu_usage_seconds_total_irate5m{namespace=~"$namespace",pod=~"envoy-gateway-[0-9a-f].*"})
+      '16':
+        kind: Panel
+        spec:
+          display:
+            name: Control Plane Memory Usage
+          plugin:
+            kind: TimeSeriesChart
+            spec:
+              visual:
+                display: line
+              yAxis:
+                format:
+                  unit: bytes
+          queries:
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: ACPCourierQuery
+                spec:
+                  legendFormat: '{{pod}}'
+                  query: sum by(namespace,pod) (container_memory_working_set_bytes{namespace=~"$namespace",container!="",pod=~"envoy-gateway-[0-9a-f].*"})
+      '2':
+        kind: Panel
+        spec:
+          display:
+            name: Recovered Panics
+          plugin:
+            kind: StatChart
+            spec:
+              calculation: last
+              format:
+                unit: decimal
+              thresholds:
+                mode: absolute
+                steps:
+                - color: green
+                  value: 0
+          queries:
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: ACPCourierQuery
+                spec:
+                  legendFormat: recovered
+                  query: sum(watchable_panics_recovered_total{namespace=~"$namespace"})
+      '3':
+        kind: Panel
+        spec:
+          display:
+            name: Status Updates by Kind
+          plugin:
+            kind: TimeSeriesChart
+            spec:
+              visual:
+                display: line
+              yAxis:
+                format:
+                  unit: decimal
+          queries:
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: ACPCourierQuery
+                spec:
+                  legendFormat: '{{kind}}'
+                  query: sum by(kind) (status_update_total{namespace=~"$namespace"})
+      '4':
+        kind: Panel
+        spec:
+          display:
+            name: Status Updates by Status
+          plugin:
+            kind: TimeSeriesChart
+            spec:
+              visual:
+                display: line
+              yAxis:
+                format:
+                  unit: decimal
+          queries:
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: ACPCourierQuery
+                spec:
+                  legendFormat: '{{status}}'
+                  query: sum by(status) (status_update_total{namespace=~"$namespace"})
+      '5':
+        kind: Panel
+        spec:
+          display:
+            name: Status Update Duration
+          plugin:
+            kind: TimeSeriesChart
+            spec:
+              visual:
+                display: line
+              yAxis:
+                format:
+                  unit: seconds
+          queries:
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: ACPCourierQuery
+                spec:
+                  legendFormat: p99
+                  query: histogram_quantile(0.99, sum by(le) (rate(status_update_duration_seconds_bucket{namespace=~"$namespace"}[2m])))
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: ACPCourierQuery
+                spec:
+                  legendFormat: p90
+                  query: histogram_quantile(0.9, sum by(le) (rate(status_update_duration_seconds_bucket{namespace=~"$namespace"}[2m])))
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: ACPCourierQuery
+                spec:
+                  legendFormat: p50
+                  query: histogram_quantile(0.5, sum by(le) (rate(status_update_duration_seconds_bucket{namespace=~"$namespace"}[2m])))
+      '6':
+        kind: Panel
+        spec:
+          display:
+            name: xDS Snapshot Creation
+          plugin:
+            kind: StatChart
+            spec:
+              calculation: last
+              format:
+                unit: decimal
+              thresholds:
+                mode: absolute
+                steps:
+                - color: green
+                  value: 0
+          queries:
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: ACPCourierQuery
+                spec:
+                  legendFormat: total
+                  query: sum(xds_snapshot_create_total{namespace=~"$namespace"})
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: ACPCourierQuery
+                spec:
+                  legendFormat: '{{status}}'
+                  query: sum by(status) (xds_snapshot_create_total{namespace=~"$namespace"})
+      '7':
+        kind: Panel
+        spec:
+          display:
+            name: xDS Snapshot Updates
+          plugin:
+            kind: TimeSeriesChart
+            spec:
+              visual:
+                display: line
+              yAxis:
+                format:
+                  unit: decimal
+          queries:
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: ACPCourierQuery
+                spec:
+                  legendFormat: '{{nodeID}}'
+                  query: sum by(nodeID) (xds_snapshot_update_total{namespace=~"$namespace"})
+      '8':
+        kind: Panel
+        spec:
+          display:
+            name: xDS Update Status
+          plugin:
+            kind: TimeSeriesChart
+            spec:
+              visual:
+                display: line
+              yAxis:
+                format:
+                  unit: decimal
+          queries:
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: ACPCourierQuery
+                spec:
+                  legendFormat: '{{status}}'
+                  query: sum by(status) (xds_snapshot_update_total{namespace=~"$namespace"})
+      '9':
+        kind: Panel
+        spec:
+          display:
+            name: Applied Resources by Kind
+          plugin:
+            kind: TimeSeriesChart
+            spec:
+              visual:
+                display: line
+              yAxis:
+                format:
+                  unit: decimal
+          queries:
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: ACPCourierQuery
+                spec:
+                  legendFormat: '{{kind}}'
+                  query: sum by(kind) (resource_apply_total{namespace=~"$namespace"})
+    variables:
+    - kind: ListVariable
+      spec:
+        allowAllValue: false
+        allowMultiple: false
+        display:
+          hidden: false
+          name: Namespace
+        name: namespace
+        plugin:
+          kind: ACPCourierVariable
+          spec:
+            labelName: namespace
+            matchers:
+            - watchable_depth
+        sort: alphabetical-asc
+---
+apiVersion: perses.dev/v1alpha2
+kind: PersesDashboard
+metadata:
+  name: envoygateway-adminspace-data-panel-dashboard
+  namespace: cpaas-system
+  labels:
+    cpaas.io/dashboard.folder: container-platform
+    cpaas.io/dashboard.is.home.dashboard: 'false'
+    cpaas.io/dashboard.tag.applications: 'true'
+    cpaas.io/dashboard.tag.envoy: 'true'
+    cpaas.io/published: 'true'
+spec:
+  config:
+    display:
+      name: EnvoyGateway AdminSpace Data Panel Dashboard
+    duration: 1h
+    layouts:
+    - kind: Grid
+      spec:
+        items:
+        - content:
+            $ref: '#/spec/panels/0'
+          height: 4
+          width: 6
+          x: 0
+          'y': 0
+        - content:
+            $ref: '#/spec/panels/1'
+          height: 4
+          width: 6
+          x: 6
+          'y': 0
+        - content:
+            $ref: '#/spec/panels/2'
+          height: 4
+          width: 6
+          x: 12
+          'y': 0
+        - content:
+            $ref: '#/spec/panels/3'
+          height: 4
+          width: 6
+          x: 18
+          'y': 0
+        - content:
+            $ref: '#/spec/panels/4'
+          height: 8
+          width: 8
+          x: 0
+          'y': 4
+        - content:
+            $ref: '#/spec/panels/5'
+          height: 8
+          width: 8
+          x: 8
+          'y': 4
+        - content:
+            $ref: '#/spec/panels/6'
+          height: 8
+          width: 8
+          x: 16
+          'y': 4
+        - content:
+            $ref: '#/spec/panels/7'
+          height: 7
+          width: 8
+          x: 0
+          'y': 12
+        - content:
+            $ref: '#/spec/panels/8'
+          height: 7
+          width: 8
+          x: 8
+          'y': 12
+        - content:
+            $ref: '#/spec/panels/9'
+          height: 7
+          width: 8
+          x: 16
+          'y': 12
+        - content:
+            $ref: '#/spec/panels/10'
+          height: 7
+          width: 8
+          x: 0
+          'y': 19
+        - content:
+            $ref: '#/spec/panels/11'
+          height: 7
+          width: 8
+          x: 8
+          'y': 19
+        - content:
+            $ref: '#/spec/panels/12'
+          height: 7
+          width: 8
+          x: 16
+          'y': 19
+        - content:
+            $ref: '#/spec/panels/13'
+          height: 7
+          width: 8
+          x: 0
+          'y': 26
+        - content:
+            $ref: '#/spec/panels/14'
+          height: 7
+          width: 8
+          x: 8
+          'y': 26
+        - content:
+            $ref: '#/spec/panels/15'
+          height: 7
+          width: 8
+          x: 16
+          'y': 26
+        - content:
+            $ref: '#/spec/panels/16'
+          height: 8
+          width: 24
+          x: 0
+          'y': 33
+    panels:
+      '0':
+        kind: Panel
+        spec:
+          display:
+            name: Live Servers
+          plugin:
+            kind: GaugeChart
+            spec:
+              calculation: last
+              format:
+                unit: decimal
+              thresholds:
+                mode: absolute
+                steps:
+                - color: green
+                  value: 0
+          queries:
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: ACPCourierInstantQuery
+                spec:
+                  legendFormat: live
+                  query: sum(envoy_server_live{gateway_namespace="$gateway_ns",gateway="$gateway_name"})
+      '1':
+        kind: Panel
+        spec:
+          display:
+            name: Avg Uptime
+          plugin:
+            kind: StatChart
+            spec:
+              calculation: last
+              format:
+                unit: seconds
+              thresholds:
+                mode: absolute
+                steps:
+                - color: green
+                  value: 0
+          queries:
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: ACPCourierInstantQuery
+                spec:
+                  legendFormat: '{{pod}}'
+                  query: avg by(pod) (envoy_server_uptime{gateway_namespace="$gateway_ns",gateway="$gateway_name"})
+      '10':
+        kind: Panel
+        spec:
+          display:
+            name: Upstream Requests Per Second (Route)
+          plugin:
+            kind: TimeSeriesChart
+            spec:
+              visual:
+                display: line
+              yAxis:
+                format:
+                  unit: requests/sec
+          queries:
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: ACPCourierQuery
+                spec:
+                  legendFormat: '{{envoy_cluster_name}}'
+                  query: sum by(envoy_cluster_name) (rate(envoy_cluster_upstream_rq_total{gateway_namespace="$gateway_ns",gateway="$gateway_name",envoy_cluster_name=~"$route"}[2m]))
+      '11':
+        kind: Panel
+        spec:
+          display:
+            name: Upstream Latency (Route)
+          plugin:
+            kind: TimeSeriesChart
+            spec:
+              visual:
+                display: line
+              yAxis:
+                format:
+                  unit: milliseconds
+          queries:
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: ACPCourierQuery
+                spec:
+                  legendFormat: '{{envoy_cluster_name}} p99'
+                  query: histogram_quantile(0.99, sum by(le,envoy_cluster_name) (rate(envoy_cluster_upstream_rq_time_bucket{gateway_namespace="$gateway_ns",gateway="$gateway_name",envoy_cluster_name=~"$route"}[2m])))
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: ACPCourierQuery
+                spec:
+                  legendFormat: '{{envoy_cluster_name}} p90'
+                  query: histogram_quantile(0.9, sum by(le,envoy_cluster_name) (rate(envoy_cluster_upstream_rq_time_bucket{gateway_namespace="$gateway_ns",gateway="$gateway_name",envoy_cluster_name=~"$route"}[2m])))
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: ACPCourierQuery
+                spec:
+                  legendFormat: '{{envoy_cluster_name}} p50'
+                  query: histogram_quantile(0.5, sum by(le,envoy_cluster_name) (rate(envoy_cluster_upstream_rq_time_bucket{gateway_namespace="$gateway_ns",gateway="$gateway_name",envoy_cluster_name=~"$route"}[2m])))
+      '12':
+        kind: Panel
+        spec:
+          display:
+            name: Upstream Active Connections (Route)
+          plugin:
+            kind: TimeSeriesChart
+            spec:
+              visual:
+                display: line
+              yAxis:
+                format:
+                  unit: decimal
+          queries:
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: ACPCourierQuery
+                spec:
+                  legendFormat: '{{envoy_cluster_name}}'
+                  query: sum by(envoy_cluster_name) (envoy_cluster_upstream_cx_active{gateway_namespace="$gateway_ns",gateway="$gateway_name",envoy_cluster_name=~"$route"})
+      '13':
+        kind: Panel
+        spec:
+          display:
+            name: Response Codes (Route)
+          plugin:
+            kind: TimeSeriesChart
+            spec:
+              visual:
+                display: line
+              yAxis:
+                format:
+                  unit: decimal
+          queries:
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: ACPCourierQuery
+                spec:
+                  legendFormat: '{{envoy_cluster_name}} 2xx'
+                  query: sum by(envoy_cluster_name) (rate(envoy_cluster_upstream_rq_xx{gateway_namespace="$gateway_ns",gateway="$gateway_name",envoy_cluster_name=~"$route",envoy_response_code_class=~"2"}[2m]))
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: ACPCourierQuery
+                spec:
+                  legendFormat: '{{envoy_cluster_name}} 3xx'
+                  query: sum by(envoy_cluster_name) (rate(envoy_cluster_upstream_rq_xx{gateway_namespace="$gateway_ns",gateway="$gateway_name",envoy_cluster_name=~"$route",envoy_response_code_class=~"3"}[2m]))
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: ACPCourierQuery
+                spec:
+                  legendFormat: '{{envoy_cluster_name}} 4xx'
+                  query: sum by(envoy_cluster_name) (rate(envoy_cluster_upstream_rq_xx{gateway_namespace="$gateway_ns",gateway="$gateway_name",envoy_cluster_name=~"$route",envoy_response_code_class=~"4"}[2m]))
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: ACPCourierQuery
+                spec:
+                  legendFormat: '{{envoy_cluster_name}} 5xx'
+                  query: sum by(envoy_cluster_name) (rate(envoy_cluster_upstream_rq_xx{gateway_namespace="$gateway_ns",gateway="$gateway_name",envoy_cluster_name=~"$route",envoy_response_code_class=~"5"}[2m]))
+      '14':
+        kind: Panel
+        spec:
+          display:
+            name: Endpoint Health Percentage (Route)
+          plugin:
+            kind: TimeSeriesChart
+            spec:
+              visual:
+                display: line
+              yAxis:
+                format:
+                  unit: percent-decimal
+          queries:
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: ACPCourierQuery
+                spec:
+                  legendFormat: '{{envoy_cluster_name}}'
+                  query: avg by(envoy_cluster_name) (envoy_cluster_membership_healthy{gateway_namespace="$gateway_ns",gateway="$gateway_name",envoy_cluster_name=~"$route"}) / avg by(envoy_cluster_name) (envoy_cluster_membership_total{gateway_namespace="$gateway_ns",gateway="$gateway_name",envoy_cluster_name=~"$route"})
+      '15':
+        kind: Panel
+        spec:
+          display:
+            name: Endpoints (Route)
+          plugin:
+            kind: TimeSeriesChart
+            spec:
+              visual:
+                display: line
+              yAxis:
+                format:
+                  unit: decimal
+          queries:
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: ACPCourierQuery
+                spec:
+                  legendFormat: '{{envoy_cluster_name}} total'
+                  query: sum by(envoy_cluster_name) (envoy_cluster_membership_total{gateway_namespace="$gateway_ns",gateway="$gateway_name",envoy_cluster_name=~"$route"})
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: ACPCourierQuery
+                spec:
+                  legendFormat: '{{envoy_cluster_name}} healthy'
+                  query: sum by(envoy_cluster_name) (envoy_cluster_membership_healthy{gateway_namespace="$gateway_ns",gateway="$gateway_name",envoy_cluster_name=~"$route"})
+      '16':
+        kind: Panel
+        spec:
+          display:
+            description: 'Last 5 minutes: QPS, Error Rate, P50/P90/P99 Latency by Route'
+            name: Last 5 Min Route Status
+          plugin:
+            kind: Table
+            spec:
+              columnSettings:
+              - header: Route
+                name: envoy_cluster_name
+                width: 280
+              - format:
+                  decimalPlaces: 2
+                  unit: requests/sec
+                header: QPS
+                name: 'value #1'
+                width: 135
+              - format:
+                  decimalPlaces: 2
+                  unit: percent-decimal
+                header: Error Rate
+                name: 'value #2'
+                width: 135
+              - format:
+                  decimalPlaces: 2
+                  unit: milliseconds
+                header: P50
+                name: 'value #3'
+                width: 135
+              - format:
+                  decimalPlaces: 2
+                  unit: milliseconds
+                header: P90
+                name: 'value #4'
+                width: 135
+              - format:
+                  decimalPlaces: 2
+                  unit: milliseconds
+                header: P99
+                name: 'value #5'
+                width: 135
+              - hide: true
+                name: timestamp
+              transforms:
+              - kind: MergeSeries
+                spec: {}
+          queries:
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: ACPCourierInstantQuery
+                spec:
+                  legendFormat: '{{envoy_cluster_name}}'
+                  query: sum by(envoy_cluster_name) (rate(envoy_cluster_upstream_rq_total{gateway_namespace="$gateway_ns",gateway="$gateway_name",envoy_cluster_name=~"$route"}[2m]))
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: ACPCourierInstantQuery
+                spec:
+                  legendFormat: '{{envoy_cluster_name}}'
+                  query: sum by(envoy_cluster_name) (rate(envoy_cluster_upstream_rq_xx{gateway_namespace="$gateway_ns",gateway="$gateway_name",envoy_cluster_name=~"$route",envoy_response_code_class=~"[45]"}[2m])) / sum by(envoy_cluster_name) (rate(envoy_cluster_upstream_rq_xx{gateway_namespace="$gateway_ns",gateway="$gateway_name",envoy_cluster_name=~"$route"}[2m]))
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: ACPCourierInstantQuery
+                spec:
+                  legendFormat: '{{envoy_cluster_name}}'
+                  query: histogram_quantile(0.5, sum by(le,envoy_cluster_name) (rate(envoy_cluster_upstream_rq_time_bucket{gateway_namespace="$gateway_ns",gateway="$gateway_name",envoy_cluster_name=~"$route"}[2m])))
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: ACPCourierInstantQuery
+                spec:
+                  legendFormat: '{{envoy_cluster_name}}'
+                  query: histogram_quantile(0.9, sum by(le,envoy_cluster_name) (rate(envoy_cluster_upstream_rq_time_bucket{gateway_namespace="$gateway_ns",gateway="$gateway_name",envoy_cluster_name=~"$route"}[2m])))
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: ACPCourierInstantQuery
+                spec:
+                  legendFormat: '{{envoy_cluster_name}}'
+                  query: histogram_quantile(0.99, sum by(le,envoy_cluster_name) (rate(envoy_cluster_upstream_rq_time_bucket{gateway_namespace="$gateway_ns",gateway="$gateway_name",envoy_cluster_name=~"$route"}[2m])))
+      '2':
+        kind: Panel
+        spec:
+          display:
+            name: Heap Size
+          plugin:
+            kind: StatChart
+            spec:
+              calculation: last
+              format:
+                unit: bytes
+              thresholds:
+                mode: absolute
+                steps:
+                - color: green
+                  value: 0
+          queries:
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: ACPCourierInstantQuery
+                spec:
+                  legendFormat: '{{pod}}'
+                  query: sum by(pod) (envoy_server_memory_heap_size{gateway_namespace="$gateway_ns",gateway="$gateway_name"})
+      '3':
+        kind: Panel
+        spec:
+          display:
+            name: Allocated Memory
+          plugin:
+            kind: StatChart
+            spec:
+              calculation: last
+              format:
+                unit: bytes
+              thresholds:
+                mode: absolute
+                steps:
+                - color: green
+                  value: 0
+          queries:
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: ACPCourierInstantQuery
+                spec:
+                  legendFormat: '{{pod}}'
+                  query: sum by(pod) (envoy_server_memory_allocated{gateway_namespace="$gateway_ns",gateway="$gateway_name"})
+      '4':
+        kind: Panel
+        spec:
+          display:
+            name: CPU Usage
+          plugin:
+            kind: TimeSeriesChart
+            spec:
+              visual:
+                display: line
+              yAxis:
+                format:
+                  unit: decimal
+          queries:
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: ACPCourierQuery
+                spec:
+                  legendFormat: '{{pod}}'
+                  query: sum by(gateway_namespace,gateway,pod) (container_cpu_usage_seconds_total_irate5m{pod=~"envoy-.*"} * on(namespace,pod) group_left(gateway_namespace,gateway) envoy_server_live{gateway_namespace="$gateway_ns",gateway="$gateway_name"})
+      '5':
+        kind: Panel
+        spec:
+          display:
+            name: Memory Usage
+          plugin:
+            kind: TimeSeriesChart
+            spec:
+              visual:
+                display: line
+              yAxis:
+                format:
+                  unit: bytes
+          queries:
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: ACPCourierQuery
+                spec:
+                  legendFormat: '{{pod}}'
+                  query: sum by(gateway_namespace,gateway,pod) (container_memory_working_set_bytes{container="envoy",pod=~"envoy-.*"} * on(namespace,pod) group_left(gateway_namespace,gateway) envoy_server_live{gateway_namespace="$gateway_ns",gateway="$gateway_name"})
+      '6':
+        kind: Panel
+        spec:
+          display:
+            name: Network Receive/Transmit
+          plugin:
+            kind: TimeSeriesChart
+            spec:
+              visual:
+                display: line
+              yAxis:
+                format:
+                  unit: bytes/sec
+          queries:
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: ACPCourierQuery
+                spec:
+                  legendFormat: '{{pod}} receive'
+                  query: sum by(gateway_namespace,gateway,pod) (container_network_receive_bytes_total_irate5m{pod=~"envoy-.*"} * on(namespace,pod) group_left(gateway_namespace,gateway) envoy_server_live{gateway_namespace="$gateway_ns",gateway="$gateway_name"})
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: ACPCourierQuery
+                spec:
+                  legendFormat: '{{pod}} transmit'
+                  query: sum by(gateway_namespace,gateway,pod) (container_network_transmit_bytes_total_irate5m{pod=~"envoy-.*"} * on(namespace,pod) group_left(gateway_namespace,gateway) envoy_server_live{gateway_namespace="$gateway_ns",gateway="$gateway_name"})
+      '7':
+        kind: Panel
+        spec:
+          display:
+            name: Downstream Requests Per Second
+          plugin:
+            kind: TimeSeriesChart
+            spec:
+              visual:
+                display: line
+              yAxis:
+                format:
+                  unit: requests/sec
+          queries:
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: ACPCourierQuery
+                spec:
+                  legendFormat: '{{gateway_namespace}}/{{gateway}}'
+                  query: sum by(gateway_namespace,gateway) (rate(envoy_http_downstream_rq_total{gateway_namespace="$gateway_ns",gateway="$gateway_name"}[2m]))
+      '8':
+        kind: Panel
+        spec:
+          display:
+            name: Downstream Connections Per Second
+          plugin:
+            kind: TimeSeriesChart
+            spec:
+              visual:
+                display: line
+              yAxis:
+                format:
+                  unit: requests/sec
+          queries:
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: ACPCourierQuery
+                spec:
+                  legendFormat: '{{gateway_namespace}}/{{gateway}}'
+                  query: sum by(gateway_namespace,gateway) (rate(envoy_http_downstream_cx_total{gateway_namespace="$gateway_ns",gateway="$gateway_name"}[2m]))
+      '9':
+        kind: Panel
+        spec:
+          display:
+            name: Downstream Latency
+          plugin:
+            kind: TimeSeriesChart
+            spec:
+              visual:
+                display: line
+              yAxis:
+                format:
+                  unit: milliseconds
+          queries:
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: ACPCourierQuery
+                spec:
+                  legendFormat: '{{gateway_namespace}}/{{gateway}} p99'
+                  query: histogram_quantile(0.99, sum by(le,gateway_namespace,gateway) (rate(envoy_http_downstream_rq_time_bucket{gateway_namespace="$gateway_ns",gateway="$gateway_name"}[2m])))
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: ACPCourierQuery
+                spec:
+                  legendFormat: '{{gateway_namespace}}/{{gateway}} p90'
+                  query: histogram_quantile(0.9, sum by(le,gateway_namespace,gateway) (rate(envoy_http_downstream_rq_time_bucket{gateway_namespace="$gateway_ns",gateway="$gateway_name"}[2m])))
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: ACPCourierQuery
+                spec:
+                  legendFormat: '{{gateway_namespace}}/{{gateway}} p50'
+                  query: histogram_quantile(0.5, sum by(le,gateway_namespace,gateway) (rate(envoy_http_downstream_rq_time_bucket{gateway_namespace="$gateway_ns",gateway="$gateway_name"}[2m])))
+    variables:
+    - kind: ListVariable
+      spec:
+        allowAllValue: false
+        allowMultiple: false
+        display:
+          hidden: false
+          name: gateway_ns
+        name: gateway_ns
+        plugin:
+          kind: ACPCourierVariable
+          spec:
+            labelName: gateway_namespace
+            matchers:
+            - envoy_server_live
+        sort: alphabetical-asc
+    - kind: ListVariable
+      spec:
+        allowAllValue: false
+        allowMultiple: false
+        display:
+          hidden: false
+          name: gateway_name
+        name: gateway_name
+        plugin:
+          kind: ACPCourierVariable
+          spec:
+            labelName: gateway
+            matchers:
+            - envoy_server_live{gateway_namespace="$gateway_ns"}
+        sort: alphabetical-asc
+    - kind: ListVariable
+      spec:
+        allowAllValue: true
+        allowMultiple: true
+        customAllValue: .*
+        display:
+          hidden: false
+          name: route
+        name: route
+        plugin:
+          kind: ACPCourierVariable
+          spec:
+            labelName: envoy_cluster_name
+            matchers:
+            - envoy_cluster_upstream_rq_total{gateway_namespace="$gateway_ns",gateway="$gateway_name",envoy_cluster_name=~"httproute.*"}
+        sort: alphabetical-asc
+```
+
+### Step 3: Apply the Perses dashboard manifest
+
+```shell
+kubectl apply -f envoy-gateway-perses-dashboards.yaml
+```
+
+### Verify the Perses dashboards
+
+```shell
+kubectl get persesdashboards.perses.dev -n cpaas-system \
+  envoygateway-adminspace-control-panel-dashboard \
+  envoygateway-adminspace-data-panel-dashboard
+```
+
+In **Platform Management**, go to **Operations Center** > **Monitor** > **Dashboards (Perses)** and select the target cluster. Open the two dashboards in the `container-platform` folder. Ensure monitoring is scraping the control plane and proxy PodMonitors or the equivalent scrape configuration. In the control plane dashboard, select a namespace and check reconciliation and resource apply metrics. In the data plane dashboard, change the Gateway namespace and Gateway, verify that the Route choices update, and check request rate, latency, and endpoint health.
+
+To remove the Perses dashboards, run `kubectl delete -f envoy-gateway-perses-dashboards.yaml`.
+
 ## Rollback
 
 If the dashboards need to be removed, delete the resources with the same manifest:
