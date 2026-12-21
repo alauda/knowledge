@@ -7,287 +7,187 @@ ProductsVersion:
   - 4.x
 ---
 
-# How to Migrate Redis Sentinel Instances to Another Node
+# How to Migrate Redis Sentinel Pods to Another Node
 
 :::info Applicable Versions
-Alauda Container Platform **4.x** with **Alauda Data Services Cache E1** (formerly **Alauda Cache Service for Redis OSS** / **Alauda Cache Service E1**; `redis-operator` 4.x / 5.x, Redis 6.0 / 7.2) using node-local persistent storage (such as TopoLVM).
+Alauda Data Services Cache E1 4.x and 5.x (formerly Alauda Cache Service for Redis OSS / Alauda Cache Service E1) on ACP 4.x, using node-local storage such as TopoLVM.
 :::
 
-:::note Terminology
-This document uses **Primary** and **Replica** in prose to refer to the main Redis node and its replicas, while preserving the literal `master` and `slave` strings reported by `redis-cli` and operator status fields.
+## Background
+
+A Sentinel-mode `Redis` instance deploys two `StatefulSet`s:
+
+- `rfr-<instance>`: Redis data pods (`redis` and `redis-exporter` containers), each backed by a `redis-data-rfr-<instance>-<ordinal>` PersistentVolumeClaim (PVC).
+- `rfs-<instance>`: Sentinel pods (`sentinel` and `agent` containers), which use no PVCs.
+
+When data pods use node-local storage such as TopoLVM, each PVC is bound to the node where it was created. Evicting or deleting a data pod does not move its volume; to relocate the pod onto another node, you delete its PVC along with the pod while scheduling is restricted to the target node, and let the new pod resynchronize from the current primary. Sentinel pods carry no PVCs and reschedule directly when deleted.
+
+:::danger Do not use `SLAVEOF NO ONE` or wipe the active primary
+- Never delete the PVC of the pod currently acting as `master`, and do not run this procedure on a single-node (`slave: 0`) instance.
+- To move the current primary, trigger switchover through Sentinel (`SENTINEL FAILOVER mymaster`), **not** by running `SLAVEOF NO ONE` / `REPLICAOF NO ONE` on a replica. Bypassing Sentinel leaves Sentinel unaware of the promotion, causing it to demote the node back or split writes.
 :::
 
-## Issue
+## Before You Start
 
-A Redis Sentinel instance managed by `redis-operator` uses node-local persistent storage (for example, TopoLVM with `volumeBindingMode: WaitForFirstConsumer`). One or more Kubernetes worker nodes hosting Redis data pods (`rfr-<instance>-*`) or Sentinel pods (`rfs-<instance>-*`) must be decommissioned, replaced, or cleared for maintenance.
+The examples below evacuate `node-0` onto `node-3` for instance `mysentinel` in namespace `demo` (1 primary + 2 replicas, 3 Sentinels, with `node-1` and `node-2` remaining in service).
 
-Because node-local PersistentVolumes are pinned to their host node, simply deleting or draining a Redis data pod leaves it bound to its existing PVC and forces it to reschedule back onto the original node (or remain `Pending` if that node is cordoned).
+### 1. Check capacity and anti-affinity
 
-## Environment
-
-- **Platform**: Alauda Container Platform (ACP) 4.x.
-- **Service**: Alauda Data Services Cache E1 (`middleware.alauda.io/v1` `Redis` with `spec.arch: sentinel`, backed by `RedisFailover` and `RedisSentinel` `databases.spotahome.com/v1`):
-  - **Redis data pods**: `StatefulSet` `rfr-<instance>` (pods `rfr-<instance>-0..N`, containers `redis` and `redis-exporter`, PVCs `redis-data-rfr-<instance>-<ordinal>`).
-  - **Sentinel pods**: `StatefulSet` `rfs-<instance>` (pods `rfs-<instance>-0..2`, containers `sentinel` and `agent`, **stateless — no PVCs**).
-- **Storage**: Node-local CSI storage such as TopoLVM (`ReadWriteOnce`, `WaitForFirstConsumer`).
-- **Topology requirement**: At least one healthy Replica (`spec.replicas.sentinel.slave >= 1`) and a healthy Sentinel quorum (typically 3 Sentinel pods, quorum 2).
-
-> Validated on ACP 4.5.0 (Kubernetes `v1.36.4-acp.3`, `topolvm-operator` v4.5.13, `redis-operator` 5.x, Redis 7.2.17): migrated a Replica data pod, triggered `SENTINEL FAILOVER mymaster` and migrated the former Primary data pod, and migrated a stateless Sentinel pod onto different worker nodes with TopoLVM; Sentinel quorum remained healthy (`flags: master`, `num-slaves: 2`, `num-other-sentinels: 2`) and 1,000/1,000 test keys were verified intact on all three data nodes.
-
-## How Node Migration Works
-
-- **Data pods (`rfr-<instance>-*`)**: Deleting a Replica's PVC and pod together causes the `rfr-<instance>` `StatefulSet` to recreate the pod on an eligible schedulable target node with a newly provisioned TopoLVM PVC. Redis automatically rejoins as a Replica and performs a full resynchronization from the current Primary. Data is preserved through replication rather than by moving the underlying local block volume.
-- **Primary data pod**: Before migrating the current Primary, trigger a graceful Sentinel-coordinated failover (`SENTINEL FAILOVER mymaster`) so Sentinel promotes a synced Replica and demotes the old Primary to Replica. Then migrate the former Primary as a Replica.
-- **Sentinel pods (`rfs-<instance>-*`)**: Because Sentinel pods do not mount persistent volumes, they only need to be deleted **one at a time** while non-target nodes are cordoned so the Sentinel quorum stays intact.
-
-:::warning Safety Rules
-- **Never run `SLAVEOF NO ONE` / `REPLICAOF NO ONE` manually on a Replica in Sentinel mode.** Bypassing Sentinel causes split-brain or Sentinel immediately demoting the node back. Always trigger switchover with `SENTINEL FAILOVER mymaster` on a Sentinel pod.
-- **Migrate Replicas before the Primary, one pod at a time.** Never delete the PVC of the active Primary.
-- **Do not use this procedure on a zero-replica instance (`slave: 0`).** Temporarily scale to at least one Replica and confirm full sync before migrating, or take a backup and restore.
-- **Back up data before starting** whenever possible (for example, via a `RedisBackup` snapshot).
-:::
-
-## Prerequisites
-
-Set shell variables for your target instance:
+Confirm `node-3` is `Ready` and has enough free TopoLVM capacity (in bytes) for the data PVCs being moved:
 
 ```bash
-export NS="<namespace>"
-export INSTANCE="<redis-instance-name>"
-export TARGET_NODE="<target-worker-node>"
-export REDIS_PWD="<redis-password>"        # Leave empty if the default user has no password
-export SENTINEL_PWD=""                     # Set only if spec.sentinel.passwordSecret is configured
+kubectl get nodes -o custom-columns='NODE:.metadata.name,READY:.status.conditions[?(@.type=="Ready")].status,TOPOLVM_FREE:.metadata.annotations.capacity\.topolvm\.cybozu\.com/00default'
 ```
 
-### 1. Check Target Node Compute and TopoLVM Capacity
-
-Verify that `$TARGET_NODE` is `Ready`, has enough allocatable CPU/memory, and has sufficient free TopoLVM volume-group space (`capacity.topolvm.cybozu.com/...`, reported in bytes) to provision the migrated PVC(s):
+Check `spec.affinityPolicy` on the `Redis` resource:
 
 ```bash
-kubectl get nodes -o wide
-kubectl get nodes -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.metadata.annotations.capacity\.topolvm\.cybozu\.com/00default}{"\n"}{end}'
+kubectl -n demo get redis mysentinel -o jsonpath='{.spec.affinityPolicy}{"\n"}'
 ```
 
-### 2. Check Pod Anti-Affinity Policy
+With the default `SoftAntiAffinity`, pods prefer different nodes but can co-locate if needed. If `AntiAffinity` (hard `requiredDuringSchedulingIgnoredDuringExecution`) is configured, `node-3` must not already run another `rfr-mysentinel-*` data pod (or `rfs-mysentinel-*` Sentinel pod when moving a Sentinel), or the recreated pod will stay `Pending`.
 
-Inspect the `Redis` instance's `affinityPolicy` (default is `SoftAntiAffinity`) and the generated `StatefulSet` affinity rules:
+### 2. Check current roles, placement, and Sentinel quorum
 
-```bash
-kubectl -n "$NS" get redis "$INSTANCE" -o jsonpath='{.spec.affinityPolicy}{"\n"}'
-kubectl -n "$NS" get sts "rfr-${INSTANCE}" -o jsonpath='{.spec.template.spec.affinity}{"\n"}'
-kubectl -n "$NS" get sts "rfs-${INSTANCE}" -o jsonpath='{.spec.template.spec.affinity}{"\n"}'
-```
-
-- With default `SoftAntiAffinity` (`preferredDuringSchedulingIgnoredDuringExecution`, weight 100), pods prefer separate nodes but can temporarily share a node if no clean node is available.
-- With hard `AntiAffinity` (`requiredDuringSchedulingIgnoredDuringExecution`), a Redis data pod cannot schedule onto a node that already runs another data pod of the same instance (and likewise for Sentinel pods). Ensure a clean replacement node is available before migrating, or the recreated pod will stay `Pending`.
-
-### 3. Verify Current Placement, Replication, and Sentinel Quorum
-
-List all data pods, Sentinel pods, and TopoLVM PVCs:
+List all pods, PVCs, and current replication roles:
 
 ```bash
-kubectl -n "$NS" get pod -l "middleware.instance/name=${INSTANCE}" -o wide
-kubectl -n "$NS" get pvc -l "middleware.instance/name=${INSTANCE}" \
+kubectl -n demo get pod -l middleware.instance/name=mysentinel -o wide
+kubectl -n demo get pvc -l middleware.instance/name=mysentinel \
   -o custom-columns='PVC:.metadata.name,STATUS:.status.phase,VOLUME:.spec.volumeName,NODE:.metadata.annotations.volume\.kubernetes\.io/selected-node'
-kubectl -n "$NS" get redis "$INSTANCE" \
+kubectl -n demo get redis mysentinel \
   -o jsonpath='{range .status.clusterNodes[*]}{.podName}{"\t"}{.role}{"\t"}{.ip}{"\t"}{.nodeName}{"\n"}{end}'
 ```
 
-Verify replication status on each data pod (`-c redis`) and Sentinel health on any Sentinel pod (`-c sentinel`, port `26379`):
+Sample placement where `node-0` hosts `rfr-mysentinel-0` (current primary) and `rfs-mysentinel-2` (one Sentinel), and suppose `rfr-mysentinel-2` is a replica you also want to relocate:
+
+```text
+rfr-mysentinel-0   Master   10.244.2.153   192.168.10.10   # node-0
+rfr-mysentinel-1   Slave    10.244.2.157   192.168.10.12   # node-2
+rfr-mysentinel-2   Slave    10.244.2.158   192.168.10.11   # node-1
+```
+
+Confirm Sentinel sees a healthy `master`, both replicas, and both peer Sentinels (`num-slaves` `2`, `num-other-sentinels` `2`). If a Sentinel password is set (see [How to Set a Password on Redis Sentinel Nodes](./How_to_Set_Sentinel_Node_Password.md)), prefix `redis-cli` with `env REDISCLI_AUTH='<sentinel-password>'`:
 
 ```bash
-for pod in $(kubectl -n "$NS" get pod -l "app.kubernetes.io/component=redis,middleware.instance/name=${INSTANCE}" -o jsonpath='{.items[*].metadata.name}'); do
-  echo "=== $pod ==="
-  kubectl -n "$NS" exec "$pod" -c redis -- \
-    env REDISCLI_AUTH="$REDIS_PWD" redis-cli INFO replication | \
-    grep -E '^(role|connected_slaves|master_host|master_link_status|master_sync_in_progress):'
-done
-
-kubectl -n "$NS" exec "rfs-${INSTANCE}-0" -c sentinel -- \
+kubectl -n demo exec rfs-mysentinel-0 -c sentinel -- \
   redis-cli -p 26379 SENTINEL MASTER mymaster | \
   grep -A 1 -E '^(name|ip|port|flags|num-slaves|num-other-sentinels|quorum)$'
 ```
 
-:::note Sentinel Password and TLS
-- If Sentinel authentication is enabled (see [How to Set a Password on Redis Sentinel Nodes](./How_to_Set_Sentinel_Node_Password.md)), run Sentinel commands with `env REDISCLI_AUTH="$SENTINEL_PWD" redis-cli -p 26379 ...`.
-- If `spec.enableTLS: true` or `spec.sentinel.enableTLS: true` is enabled, pass `--tls --cacert <ca> --cert <cert> --key <key>` to `redis-cli`.
-:::
+## Procedure
 
-Confirm `flags` is `master` (not `s_down` or `o_down`), `num-slaves` matches your Replica count, and `num-other-sentinels` matches `sentinel.replicas - 1`.
+Move pods **one at a time**: migrate any replica data pods first, then fail over and migrate the primary data pod, and finally move any Sentinel pod on the node.
 
-## Migration Procedure
+### Step 1: Migrate a replica data pod
 
-When evacuating `<source-node>`, migrate pods **one at a time** in this order:
-
-1. Any **Replica** data pods (`rfr-<instance>-*`) on `<source-node>`.
-2. The **Primary** data pod (`rfr-<instance>-*`) on `<source-node>`, after triggering `SENTINEL FAILOVER mymaster`.
-3. Any **Sentinel** pods (`rfs-<instance>-*`) on `<source-node>`.
-
-### Migrate a Replica Data Pod
-
-Suppose `<replica-pod>` (for example, `rfr-<instance>-2`) is confirmed to have `role:slave` and mounts PVC `redis-data-<replica-pod>`.
-
-#### Step 1 — Confirm the Pod Is a Replica and Record Its Current PV
+If a replica data pod (for example `rfr-mysentinel-2`) needs to move to `node-3`, first verify its role is `slave` (omit `REDISCLI_AUTH` if no data password is set; add TLS flags if TLS is enabled):
 
 ```bash
-export POD="<replica-pod>"
-export PVC="redis-data-${POD}"
-
-kubectl -n "$NS" exec "$POD" -c redis -- \
-  env REDISCLI_AUTH="$REDIS_PWD" redis-cli ROLE
-
-kubectl -n "$NS" get pvc "$PVC" -o jsonpath='{.spec.volumeName}{"\n"}'
+kubectl -n demo exec rfr-mysentinel-2 -c redis -- \
+  env REDISCLI_AUTH='<password>' redis-cli ROLE
 ```
 
-The first line of `ROLE` must be `slave`. If it is `master`, follow [Migrate the Primary Data Pod](#migrate-the-primary-data-pod) instead.
-
-#### Step 2 — Restrict Scheduling to the Target Node
-
-Cordon all schedulable nodes **except** `$TARGET_NODE` (keep `<source-node>` cordoned until all pods are evacuated):
+Cordon the other schedulable nodes so only `node-3` can accept new pods, then delete the replica's PVC and pod:
 
 ```bash
-kubectl cordon <source-node> <other-node-1> <other-node-2>
-kubectl get nodes
+kubectl cordon node-0 node-1 node-2
+kubectl -n demo delete pvc redis-data-rfr-mysentinel-2 --wait=false
+kubectl -n demo delete pod rfr-mysentinel-2
 ```
 
-Confirm `$TARGET_NODE` is `Ready` without `SchedulingDisabled`.
-
-#### Step 3 — Delete the PVC and Pod Together
-
-Request non-blocking PVC deletion (held by `kubernetes.io/pvc-protection` until the pod exits) and immediately delete the pod:
+As soon as `rfr-mysentinel-2` schedules onto `node-3` and its new PVC binds (typically 5–15 seconds), uncordon the healthy bystander nodes (`node-1`, `node-2`) while keeping `node-0` cordoned:
 
 ```bash
-kubectl -n "$NS" delete pvc "$PVC" --wait=false
-kubectl -n "$NS" delete pod "$POD"
+kubectl -n demo get pod rfr-mysentinel-2 -o wide
+kubectl -n demo get pvc redis-data-rfr-mysentinel-2
+kubectl uncordon node-1 node-2
 ```
 
-#### Step 4 — Uncordon Non-Source Nodes Once Scheduled
-
-Watch until the recreated pod schedules onto `$TARGET_NODE` and its new TopoLVM PVC binds (typically within 5–15 seconds):
+Wait for `rfr-mysentinel-2` (`2/2`) to become `Ready` and confirm full synchronization has completed:
 
 ```bash
-kubectl -n "$NS" get pod "$POD" -o wide
-kubectl -n "$NS" get pvc "$PVC" \
-  -o custom-columns='PVC:.metadata.name,STATUS:.status.phase,VOLUME:.spec.volumeName,NODE:.metadata.annotations.volume\.kubernetes\.io/selected-node'
-```
-
-As soon as `$POD` is scheduled on `$TARGET_NODE` with a new PV bound on `$TARGET_NODE`, uncordon the other healthy cluster nodes (leave `<source-node>` cordoned if decommissioning it) so unrelated cluster workloads are not blocked while Redis resynchronizes:
-
-```bash
-kubectl uncordon <other-node-1> <other-node-2>
-```
-
-#### Step 5 — Wait for Readiness and Verify Replication
-
-Wait for the pod (`2/2`) to become `Ready`:
-
-```bash
-kubectl -n "$NS" wait "pod/${POD}" --for=condition=Ready --timeout=180s
-```
-
-Verify replication status and key count (`DBSIZE`) on the migrated Replica:
-
-```bash
-kubectl -n "$NS" exec "$POD" -c redis -- \
-  env REDISCLI_AUTH="$REDIS_PWD" redis-cli INFO replication | \
+kubectl -n demo wait pod/rfr-mysentinel-2 --for=condition=Ready --timeout=180s
+kubectl -n demo exec rfr-mysentinel-2 -c redis -- \
+  env REDISCLI_AUTH='<password>' redis-cli INFO replication | \
   grep -E '^(role|master_host|master_link_status|master_sync_in_progress):'
-
-kubectl -n "$NS" exec "$POD" -c redis -- \
-  env REDISCLI_AUTH="$REDIS_PWD" redis-cli DBSIZE
 ```
 
-Confirm `role:slave`, `master_link_status:up`, `master_sync_in_progress:0`, and `DBSIZE` matches the Primary before proceeding.
+Wait until `master_link_status:up` and `master_sync_in_progress:0` before continuing.
 
-### Migrate the Primary Data Pod
+### Step 2: Fail over and migrate the primary data pod (`rfr-mysentinel-0`)
 
-Before migrating the active Primary pod (`$PRIMARY_POD`), perform a Sentinel-coordinated failover so Sentinel promotes a synced Replica and reconfigures all peers and clients cleanly.
-
-#### Step 1 — Trigger a Graceful Sentinel Failover
-
-Run `SENTINEL FAILOVER mymaster` on any Sentinel pod (`-c sentinel`, port `26379`):
+Trigger a manual failover from any Sentinel pod on port `26379` (causing a brief 1–10 second write pause while clients reconnect to the new primary; see [How to Trigger a Manual Sentinel Failover](./How_to_Trigger_Manual_Sentinel_Failover.md) if Sentinel returns `NOGOODSLAVE`):
 
 ```bash
-export PRIMARY_POD="<primary-pod>"
-
-kubectl -n "$NS" exec "rfs-${INSTANCE}-0" -c sentinel -- \
+kubectl -n demo exec rfs-mysentinel-0 -c sentinel -- \
   redis-cli -p 26379 SENTINEL FAILOVER mymaster
 ```
 
-Expect `OK`. Wait ~10 seconds and confirm that `$PRIMARY_POD` has transitioned to `slave` and Sentinel reports the new Primary IP:
+Wait ~10 seconds, then verify `rfr-mysentinel-0` now reports `slave` and Sentinel points at the new primary:
 
 ```bash
-kubectl -n "$NS" exec "$PRIMARY_POD" -c redis -- \
-  env REDISCLI_AUTH="$REDIS_PWD" redis-cli ROLE
-
-kubectl -n "$NS" exec "rfs-${INSTANCE}-0" -c sentinel -- \
+kubectl -n demo exec rfr-mysentinel-0 -c redis -- \
+  env REDISCLI_AUTH='<password>' redis-cli ROLE
+kubectl -n demo exec rfs-mysentinel-0 -c sentinel -- \
   redis-cli -p 26379 SENTINEL GET-MASTER-ADDR-BY-NAME mymaster
 ```
 
-For failover troubleshooting (such as `NOGOODSLAVE` or Sentinel cooldown windows), see [How to Trigger a Manual Sentinel Failover](./How_to_Trigger_Manual_Sentinel_Failover.md).
-
-#### Step 2 — Migrate the Former Primary as a Replica
-
-Once `$PRIMARY_POD` reports `slave`, follow Steps 1–5 of [Migrate a Replica Data Pod](#migrate-a-replica-data-pod) with `POD="$PRIMARY_POD"` and `PVC="redis-data-${PRIMARY_POD}"`.
-
-### Migrate a Sentinel Pod
-
-Sentinel pods (`rfs-<instance>-*`) are stateless and have no PVCs. Migrate **one Sentinel pod at a time** so the Sentinel quorum stays healthy:
+Once `rfr-mysentinel-0` is confirmed to be `slave`, move it onto `node-3`:
 
 ```bash
-export SENTINEL_POD="<sentinel-pod-on-source-node>"
-
-# Cordon non-target nodes so only $TARGET_NODE is schedulable
-kubectl cordon <source-node> <other-node-1> <other-node-2>
-
-# Delete the Sentinel pod; the rfs-<instance> StatefulSet recreates it on $TARGET_NODE
-kubectl -n "$NS" delete pod "$SENTINEL_POD"
-
-# Once scheduled on $TARGET_NODE, uncordon non-source nodes and wait for Ready
-kubectl -n "$NS" get pod "$SENTINEL_POD" -o wide
-kubectl uncordon <other-node-1> <other-node-2>
-kubectl -n "$NS" wait "pod/${SENTINEL_POD}" --for=condition=Ready --timeout=120s
+kubectl cordon node-1 node-2
+kubectl -n demo delete pvc redis-data-rfr-mysentinel-0 --wait=false
+kubectl -n demo delete pod rfr-mysentinel-0
 ```
 
-Verify that the recreated Sentinel has rejoined the quorum:
+When `rfr-mysentinel-0` is scheduled on `node-3` with a new bound PVC, uncordon `node-1` and `node-2` and wait for the pod to finish syncing:
 
 ```bash
-kubectl -n "$NS" exec "rfs-${INSTANCE}-0" -c sentinel -- \
+kubectl -n demo get pod rfr-mysentinel-0 -o wide
+kubectl uncordon node-1 node-2
+kubectl -n demo wait pod/rfr-mysentinel-0 --for=condition=Ready --timeout=180s
+kubectl -n demo exec rfr-mysentinel-0 -c redis -- \
+  env REDISCLI_AUTH='<password>' redis-cli INFO replication | \
+  grep -E '^(role|master_host|master_link_status|master_sync_in_progress):'
+```
+
+### Step 3: Migrate the Sentinel pod (`rfs-mysentinel-2`)
+
+Sentinel pods have no PVCs. With `node-0` still cordoned, cordon `node-1` and `node-2` if you want `rfs-mysentinel-2` specifically on `node-3` (or leave `node-1` and `node-2` uncordoned if any active node is acceptable), delete the pod, and wait for it to return to `Ready`:
+
+```bash
+kubectl cordon node-1 node-2
+kubectl -n demo delete pod rfs-mysentinel-2
+kubectl -n demo get pod rfs-mysentinel-2 -o wide
+kubectl uncordon node-1 node-2
+kubectl -n demo wait pod/rfs-mysentinel-2 --for=condition=Ready --timeout=120s
+```
+
+If `node-0` is staying in the cluster rather than being retired, uncordon `node-0` now as well.
+
+### Step 4: Verify the instance
+
+Confirm `Redis`, `RedisFailover`, and `RedisSentinel` all report `Ready`, nothing remains on `node-0`, Sentinel sees 2 replicas and 2 peer Sentinels, and `DBSIZE` matches across all data pods:
+
+```bash
+kubectl -n demo get redis,redisfailover,redissentinel mysentinel
+kubectl -n demo get pod -l middleware.instance/name=mysentinel -o wide
+kubectl -n demo get pvc -l middleware.instance/name=mysentinel \
+  -o custom-columns='PVC:.metadata.name,STATUS:.status.phase,VOLUME:.spec.volumeName,NODE:.metadata.annotations.volume\.kubernetes\.io/selected-node'
+
+kubectl -n demo exec rfs-mysentinel-0 -c sentinel -- \
   redis-cli -p 26379 SENTINEL MASTER mymaster | \
-  grep -A 1 -E '^(name|ip|port|flags|num-slaves|num-other-sentinels|quorum)$'
+  grep -A 1 -E '^(flags|num-slaves|num-other-sentinels)$'
+
+for pod in rfr-mysentinel-0 rfr-mysentinel-1 rfr-mysentinel-2; do
+  kubectl -n demo exec "$pod" -c redis -- \
+    env REDISCLI_AUTH='<password>' redis-cli DBSIZE
+done
 ```
 
-## Post-Migration Verification
+## Troubleshooting
 
-1. **Restore node scheduling** on all nodes that remain active:
-
-   ```bash
-   kubectl uncordon <other-node-1> <other-node-2>
-   # Also uncordon <source-node> if it is staying in the cluster
-   kubectl get nodes
-   ```
-
-2. **Confirm no pods or PVCs remain on `<source-node>`** and that `Redis`, `RedisFailover`, and `RedisSentinel` all report `Ready`:
-
-   ```bash
-   kubectl -n "$NS" get redis,redisfailover,redissentinel "$INSTANCE"
-   kubectl -n "$NS" get pod -l "middleware.instance/name=${INSTANCE}" -o wide
-   kubectl -n "$NS" get pvc -l "middleware.instance/name=${INSTANCE}" \
-     -o custom-columns='PVC:.metadata.name,STATUS:.status.phase,VOLUME:.spec.volumeName,NODE:.metadata.annotations.volume\.kubernetes\.io/selected-node'
-   ```
-
-3. **Verify replication and data consistency across all data nodes**:
-
-   ```bash
-   for pod in $(kubectl -n "$NS" get pod -l "app.kubernetes.io/component=redis,middleware.instance/name=${INSTANCE}" -o jsonpath='{.items[*].metadata.name}'); do
-     role=$(kubectl -n "$NS" exec "$pod" -c redis -- env REDISCLI_AUTH="$REDIS_PWD" redis-cli ROLE | head -n 1 | tr -d '\r')
-     keys=$(kubectl -n "$NS" exec "$pod" -c redis -- env REDISCLI_AUTH="$REDIS_PWD" redis-cli DBSIZE | tr -d '\r')
-     echo "$pod: role=$role dbsize=$keys"
-   done
-   ```
-
-## Troubleshooting and Notes
-
-- **Pod stays `Pending` after deletion**: Run `kubectl -n "$NS" describe pod "$POD"`. Common causes are insufficient TopoLVM free capacity on `$TARGET_NODE`, hard `AntiAffinity` (`spec.affinityPolicy: AntiAffinity`) preventing placement on a node that already hosts another Redis or Sentinel pod, or all eligible nodes remaining cordoned.
-- **Large datasets and replication buffer overflow**: Full resynchronization of a newly recreated Replica under heavy write load can exceed `client-output-buffer-limit` on the Primary. If resync loops, see [Resolve Master-Replica Sync Failure](./How_to_Resolve_Master_Replica_Sync_Failure.md).
-- **Brief client reconnection during Primary failover**: `SENTINEL FAILOVER mymaster` briefly interrupts writes (~1–10 seconds) while Sentinel promotes the new Primary and clients refresh the Primary address. Schedule Primary migration inside an appropriate maintenance window.
-- **Sentinel cooldown**: Sentinel enforces a `failover-timeout` cooldown (default 3 minutes) between consecutive failovers. Wait for the cooldown to expire if you need to trigger a second manual failover.
+- **Recreated pod stays `Pending`**: Inspect `kubectl -n demo describe pod <pod>` for TopoLVM volume-group exhaustion on `node-3`, hard `AntiAffinity` conflicts, or leftover cordons.
+- **Replica resync loops on large datasets**: Heavy concurrent writes during RDB transfer can overflow `client-output-buffer-limit` on the primary. See [Resolve Master-Replica Sync Failure](./How_to_Resolve_Master_Replica_Sync_Failure.md).
+- **Second manual failover rejected**: Sentinel enforces `failover-timeout` (3 minutes by default) between failovers; wait for that window to elapse before retrying `SENTINEL FAILOVER`.

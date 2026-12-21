@@ -7,264 +7,187 @@ ProductsVersion:
   - 4.x
 ---
 
-# How to Migrate Redis Cluster Instances to Another Node
+# How to Migrate Redis Cluster Pods to Another Node
 
 :::info Applicable Versions
-Alauda Container Platform **4.x** with **Alauda Data Services Cache E1** (formerly **Alauda Cache Service for Redis OSS** / **Alauda Cache Service E1**; `redis-operator` 4.x / 5.x, Redis 6.0 / 7.2) using node-local persistent storage (such as TopoLVM).
+Alauda Data Services Cache E1 4.x and 5.x (formerly Alauda Cache Service for Redis OSS / Alauda Cache Service E1) on ACP 4.x, using node-local storage such as TopoLVM.
 :::
 
-:::note Terminology
-This document uses **Primary** and **Replica** in prose to refer to the main Redis shard node and its replicas, while preserving the literal `master` and `slave` strings reported by `redis-cli` and operator status fields.
+## Background
+
+A TopoLVM volume stays on the worker node that provisioned it. When that node needs to be drained or decommissioned, evicting a Redis pod does not move its storage: the recreated pod still references its existing PersistentVolumeClaim (PVC), so it either schedules back onto the original node or remains `Pending` once that node is cordoned.
+
+To move a Redis Cluster pod onto another node, delete its PVC together with the pod while scheduling is restricted to the target node. The shard's `StatefulSet` creates a fresh PVC on the target node, and `redis-operator` (together with the pod's `agent` sidecar) rejoins the empty pod to its shard and replicates the data back from the shard's primary.
+
+:::danger Shards without replicas lose data
+Deleting a pod's PVC wipes that pod's local copy of the shard. Every shard you touch must have at least one synced replica (`spec.replicas.cluster.slave >= 1`), and you must fail a primary over to its replica **before** deleting its PVC. Never delete the PVC of a pod whose current role is `master`, and do not use this procedure on a zero-replica cluster.
 :::
 
-## Issue
+## Before You Start
 
-A Redis Cluster instance managed by `redis-operator` uses node-local persistent storage (for example, TopoLVM with `volumeBindingMode: WaitForFirstConsumer`). One or more Kubernetes worker nodes hosting Redis pods must be decommissioned, replaced, or cleared for maintenance.
+The examples below evacuate `node-0` onto a replacement node `node-3` for instance `mycluster` in namespace `demo` (3 shards, 1 replica per shard, `node-1` and `node-2` remaining in service).
 
-Because node-local PersistentVolumes are pinned to their host node, simply deleting or draining a Redis pod leaves it bound to its existing PVC and forces it to reschedule back onto the original node (or remain `Pending` if that node is cordoned).
+### 1. Check capacity and anti-affinity
 
-## Environment
-
-- **Platform**: Alauda Container Platform (ACP) 4.x.
-- **Service**: Alauda Data Services Cache E1 (`middleware.alauda.io/v1` `Redis` with `spec.arch: cluster`, backed by `DistributedRedisCluster` `redis.kun/v1alpha1` and one `StatefulSet` per shard named `drc-<instance>-<shard>`).
-- **Storage**: Node-local CSI storage such as TopoLVM (`ReadWriteOnce`, `WaitForFirstConsumer`).
-- **Topology requirement**: Every shard hosting a pod to be migrated must have **at least one healthy Replica** (`spec.replicas.cluster.slave >= 1`).
-
-> Validated on ACP 4.5.0 (Kubernetes `v1.36.4-acp.3`, `topolvm-operator` v4.5.13, `redis-operator` 5.x, Redis 7.2.17): migrated both a Replica pod and a Primary pod (after `CLUSTER FAILOVER`) off a source worker node onto different worker nodes with TopoLVM; all 16,384 slots remained covered and 1,000/1,000 test keys were verified intact.
-
-## How Node Migration Works
-
-When a Redis Cluster pod's PVC and pod are deleted together, the shard's `StatefulSet` recreates the pod, Kubernetes provisions a fresh PVC on an eligible schedulable target node, and `redis-operator` (together with the pod's `agent` sidecar) automatically rejoins the recreated pod into its shard and resynchronizes all data from the shard's Primary via Redis replication. Data is preserved through replication rather than by moving the underlying local block volume.
-
-:::warning Safety Rules
-- **Migrate Replicas before Primaries, one pod at a time.** Never delete the PVC of a pod that currently holds the `master` role — always run `CLUSTER FAILOVER` on a healthy Replica in the same shard first, confirm the old Primary has transitioned to `slave`, and only then delete its PVC and pod.
-- **Do not use this procedure on shards with zero Replicas (`slave: 0`).** Deleting the sole node's PVC permanently destroys all keys stored in that shard's slots.
-- **Back up data before starting** whenever possible (for example, via a `RedisBackup` / `RedisClusterBackup` snapshot).
-:::
-
-## Prerequisites
-
-Set shell variables for your target instance to avoid typos in the commands below:
+Confirm `node-3` is `Ready` and has enough free TopoLVM volume-group capacity (reported in bytes on the node annotation) for the PVCs you plan to move:
 
 ```bash
-export NS="<namespace>"
-export INSTANCE="<redis-instance-name>"
-export TARGET_NODE="<target-worker-node>"
-export REDIS_PWD="<redis-password>"   # Leave empty if the default user has no password
+kubectl get nodes -o custom-columns='NODE:.metadata.name,READY:.status.conditions[?(@.type=="Ready")].status,TOPOLVM_FREE:.metadata.annotations.capacity\.topolvm\.cybozu\.com/00default'
 ```
 
-### 1. Check Target Node Compute and TopoLVM Capacity
-
-Verify that `<target-node>` is `Ready`, has enough allocatable CPU/memory, and has sufficient free TopoLVM volume-group space (`capacity.topolvm.cybozu.com/...`, reported in bytes) to provision the migrated PVC(s):
+Check `spec.affinityPolicy` on the `Redis` resource (defaults to `SoftAntiAffinity` when unset):
 
 ```bash
-kubectl get nodes -o wide
-kubectl get nodes -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.metadata.annotations.capacity\.topolvm\.cybozu\.com/00default}{"\n"}{end}'
+kubectl -n demo get redis mycluster -o jsonpath='{.spec.affinityPolicy}{"\n"}'
 ```
 
-### 2. Check Pod Anti-Affinity Policy
+- `SoftAntiAffinity` uses `preferredDuringSchedulingIgnoredDuringExecution`, so pods can land on any uncordoned node with storage space, though keeping a primary and its replica on separate nodes is still good practice.
+- `AntiAffinityInSharding` enforces hard anti-affinity within each shard (`drc-mycluster-<shard>-*`); the target node cannot already host another pod from the same shard.
+- `AntiAffinity` enforces hard anti-affinity across the entire instance; the target node cannot host any `drc-mycluster-*` pod, so a spare worker node is required.
 
-Inspect the `Redis` instance's `affinityPolicy` (default is `SoftAntiAffinity`) and the generated `StatefulSet` affinity rules:
+### 2. Inspect pod placement and cluster health
 
-```bash
-kubectl -n "$NS" get redis "$INSTANCE" -o jsonpath='{.spec.affinityPolicy}{"\n"}'
-kubectl -n "$NS" get sts "drc-${INSTANCE}-0" -o jsonpath='{.spec.template.spec.affinity}{"\n"}'
-```
-
-| `spec.affinityPolicy` | Behavior During Migration |
-| --- | --- |
-| `SoftAntiAffinity` (default) | Uses `preferredDuringSchedulingIgnoredDuringExecution` (weight 80 within the same shard, weight 20 across the cluster). A pod can move to any uncordoned node with storage capacity, though placing a Primary and its own Replica on different nodes is still strongly recommended. |
-| `AntiAffinityInSharding` | Hard (`requiredDuringSchedulingIgnoredDuringExecution`) anti-affinity between Primary and Replica of the same shard. The target node must **not** already host another pod from the same shard (`drc-<instance>-<shard>-*`), or the recreated pod will stay `Pending`. |
-| `AntiAffinity` | Hard anti-affinity across all pods of the Redis Cluster. The target node must be a clean node with **no** pods from this Redis instance; add a replacement node before migrating. |
-
-### 3. Verify Current Placement, Roles, and Cluster Health
-
-List pods, PVCs, and current shard roles:
+Check which pods and PVCs sit on `node-0` and which role each pod currently holds:
 
 ```bash
-kubectl -n "$NS" get pod -l "redis.kun/name=${INSTANCE}" -o wide
-kubectl -n "$NS" get pvc -l "redis.kun/name=${INSTANCE}" \
+kubectl -n demo get pod -l redis.kun/name=mycluster -o wide
+kubectl -n demo get pvc -l redis.kun/name=mycluster \
   -o custom-columns='PVC:.metadata.name,STATUS:.status.phase,VOLUME:.spec.volumeName,NODE:.metadata.annotations.volume\.kubernetes\.io/selected-node'
-kubectl -n "$NS" get redis "$INSTANCE" \
+kubectl -n demo get redis mycluster \
   -o jsonpath='{range .status.clusterNodes[*]}{.podName}{"\t"}{.role}{"\t"}{.ip}{"\t"}{.nodeName}{"\t"}{.slots}{"\n"}{end}'
 ```
 
-Confirm all 16,384 slots are healthy and no nodes are in `fail` or `pfail` state before making changes. Each Redis Cluster pod on ACP 4.x runs three containers (`redis`, `agent`, `exporter`), so always specify `-c redis`:
+Sample output showing `node-0` (`192.168.10.10`) hosting one primary (`drc-mycluster-0-0`) and one replica (`drc-mycluster-2-1`):
 
-```bash
-# If password authentication is configured on the default user:
-kubectl -n "$NS" exec "drc-${INSTANCE}-0-0" -c redis -- \
-  env REDISCLI_AUTH="$REDIS_PWD" redis-cli --cluster check 127.0.0.1:6379
-
-# If the default user has no password configured, omit REDISCLI_AUTH:
-# kubectl -n "$NS" exec "drc-${INSTANCE}-0-0" -c redis -- redis-cli --cluster check 127.0.0.1:6379
+```text
+drc-mycluster-0-0   Master   10.244.2.44   192.168.10.10   [0-5461]
+drc-mycluster-0-1   Slave    10.244.2.53   192.168.10.11
+drc-mycluster-1-0   Master   10.244.2.45   192.168.10.11   [5462-10922]
+drc-mycluster-1-1   Slave    10.244.2.55   192.168.10.12
+drc-mycluster-2-0   Master   10.244.2.46   192.168.10.12   [10923-16383]
+drc-mycluster-2-1   Slave    10.244.2.54   192.168.10.10
 ```
 
-:::note TLS-Enabled Instances
-If `spec.enableTLS: true` is enabled on the `Redis` CR, pass `--tls --cacert <ca> --cert <cert> --key <key>` (using the mounted certificate paths inside the `redis` container) to every `redis-cli` invocation.
-:::
-
-Expect `[OK] All nodes agree about slots configuration.` and `[OK] All 16384 slots covered.` Do not proceed if any slot is open or any node is marked `fail`.
-
-## Migration Procedure
-
-Repeat the relevant section below **one pod at a time** for every pod hosted on the node you want to evacuate. Always finish migrating all **Replica** pods on the source node before failing over and migrating any **Primary** pods on that node.
-
-### Migrate a Replica Pod
-
-Suppose `<replica-pod>` (for example, `drc-<instance>-2-1`) is confirmed to have role `Slave` and its PVC is `redis-data-<replica-pod>`.
-
-#### Step 1 — Confirm the Pod Is a Replica
+Verify that all 16,384 hash slots are covered and no node is in `fail` state before changing anything. Each pod runs three containers (`redis`, `agent`, `exporter`), so pass `-c redis`. Omit `REDISCLI_AUTH` if the `default` user has no password; add `--tls --cacert ... --cert ... --key ...` if TLS is enabled:
 
 ```bash
-export POD="<replica-pod>"
-export PVC="redis-data-${POD}"
-
-kubectl -n "$NS" exec "$POD" -c redis -- \
-  env REDISCLI_AUTH="$REDIS_PWD" redis-cli ROLE
+kubectl -n demo exec drc-mycluster-0-0 -c redis -- \
+  env REDISCLI_AUTH='<password>' redis-cli --cluster check 127.0.0.1:6379
 ```
 
-The first line of output must be `slave`. If it is `master`, follow [Migrate a Primary Pod](#migrate-a-primary-pod) instead.
+Stop and resolve any open slots or `fail` nodes first if the check does not end with `[OK] All 16384 slots covered.`
 
-Record the current PV name so you can confirm a fresh volume is created on the target node:
+## Procedure
+
+Move pods **one at a time**, starting with replicas and handling primaries after failing them over.
+
+### Step 1: Migrate the replica pod (`drc-mycluster-2-1`)
+
+Confirm the pod on `node-0` is still a replica:
 
 ```bash
-kubectl -n "$NS" get pvc "$PVC" -o jsonpath='{.spec.volumeName}{"\n"}'
+kubectl -n demo exec drc-mycluster-2-1 -c redis -- \
+  env REDISCLI_AUTH='<password>' redis-cli ROLE
 ```
 
-#### Step 2 — Restrict Scheduling to the Target Node
+The first line must read `slave`.
 
-Cordon all schedulable nodes **except** `$TARGET_NODE` so the recreated pod lands only on `$TARGET_NODE` (keep the source node cordoned throughout the entire evacuation):
+Cordon the source node and the other worker nodes so `node-3` is the only schedulable node with TopoLVM storage (if control-plane nodes are schedulable in your cluster, cordon them as well):
 
 ```bash
-kubectl cordon <source-node> <other-node-1> <other-node-2>
-kubectl get nodes
+kubectl cordon node-0 node-1 node-2
 ```
 
-Confirm `$TARGET_NODE` shows `Ready` (without `SchedulingDisabled`).
-
-#### Step 3 — Delete the PVC and Pod Together
-
-Because `kubernetes.io/pvc-protection` holds a PVC in `Terminating` while a pod still mounts it, request non-blocking PVC deletion first and immediately delete the pod:
+Delete the pod's PVC and pod together. `kubernetes.io/pvc-protection` holds the PVC in `Terminating` until the pod exits, so pass `--wait=false` on the PVC delete:
 
 ```bash
-kubectl -n "$NS" delete pvc "$PVC" --wait=false
-kubectl -n "$NS" delete pod "$POD"
+kubectl -n demo delete pvc redis-data-drc-mycluster-2-1 --wait=false
+kubectl -n demo delete pod drc-mycluster-2-1
 ```
 
-#### Step 4 — Uncordon Non-Source Nodes Once Scheduled
-
-Watch until the recreated pod is assigned to `$TARGET_NODE` and its new PVC is bound (typically within 5–15 seconds):
+Once the replacement pod is scheduled onto `node-3` and its new PVC is `Bound` (usually within 10–15 seconds), uncordon `node-1` and `node-2` right away so other workloads in the cluster are not blocked while Redis syncs. Leave `node-0` cordoned:
 
 ```bash
-kubectl -n "$NS" get pod "$POD" -o wide
-kubectl -n "$NS" get pvc "$PVC" \
+kubectl -n demo get pod drc-mycluster-2-1 -o wide
+kubectl -n demo get pvc redis-data-drc-mycluster-2-1
+kubectl uncordon node-1 node-2
+```
+
+Wait for all three containers (`3/3`) to report `Ready` and confirm replication has finished before touching the next pod:
+
+```bash
+kubectl -n demo wait pod/drc-mycluster-2-1 --for=condition=Ready --timeout=180s
+kubectl -n demo exec drc-mycluster-2-1 -c redis -- \
+  env REDISCLI_AUTH='<password>' redis-cli INFO replication | \
+  grep -E '^(role|master_host|master_link_status|master_sync_in_progress):'
+```
+
+Expected output:
+
+```text
+role:slave
+master_host:10.244.2.46
+master_link_status:up
+master_sync_in_progress:0
+```
+
+### Step 2: Fail over the primary pod (`drc-mycluster-0-0`)
+
+`drc-mycluster-0-0` is the primary of shard 0. Before deleting its volume, verify that its peer replica `drc-mycluster-0-1` is connected and caught up:
+
+```bash
+kubectl -n demo exec drc-mycluster-0-1 -c redis -- \
+  env REDISCLI_AUTH='<password>' redis-cli INFO replication | \
+  grep -E '^(role|master_link_status|master_sync_in_progress):'
+```
+
+Run `CLUSTER FAILOVER` **inside the peer replica** (`drc-mycluster-0-1`), not inside the primary:
+
+```bash
+kubectl -n demo exec drc-mycluster-0-1 -c redis -- \
+  env REDISCLI_AUTH='<password>' redis-cli CLUSTER FAILOVER
+```
+
+Confirm `drc-mycluster-0-0` has stepped down to `slave`:
+
+```bash
+kubectl -n demo exec drc-mycluster-0-0 -c redis -- \
+  env REDISCLI_AUTH='<password>' redis-cli ROLE
+```
+
+### Step 3: Migrate the former primary (`drc-mycluster-0-0`)
+
+With `drc-mycluster-0-0` now acting as a replica, move it to `node-3` the same way:
+
+```bash
+kubectl cordon node-1 node-2
+kubectl -n demo delete pvc redis-data-drc-mycluster-0-0 --wait=false
+kubectl -n demo delete pod drc-mycluster-0-0
+```
+
+Wait until `drc-mycluster-0-0` is assigned to `node-3` and `redis-data-drc-mycluster-0-0` binds to a new volume, then uncordon `node-1` and `node-2` (and `node-0` as well if it is returning to service rather than being retired):
+
+```bash
+kubectl -n demo get pod drc-mycluster-0-0 -o wide
+kubectl uncordon node-1 node-2
+kubectl -n demo wait pod/drc-mycluster-0-0 --for=condition=Ready --timeout=180s
+```
+
+### Step 4: Verify the cluster
+
+Confirm the `Redis` CR is `Ready`, no pods or PVCs remain on `node-0`, and all slots and replicas agree:
+
+```bash
+kubectl -n demo get redis mycluster
+kubectl -n demo get pod -l redis.kun/name=mycluster -o wide
+kubectl -n demo get pvc -l redis.kun/name=mycluster \
   -o custom-columns='PVC:.metadata.name,STATUS:.status.phase,VOLUME:.spec.volumeName,NODE:.metadata.annotations.volume\.kubernetes\.io/selected-node'
+kubectl -n demo exec drc-mycluster-0-1 -c redis -- \
+  env REDISCLI_AUTH='<password>' redis-cli --cluster check 127.0.0.1:6379
 ```
 
-As soon as `$POD` is scheduled on `$TARGET_NODE` with a new PV bound on `$TARGET_NODE`, uncordon the other healthy cluster nodes (leave `<source-node>` cordoned if you are decommissioning it) so unrelated workloads are not blocked while Redis finishes resynchronizing:
+## Troubleshooting
 
-```bash
-kubectl uncordon <other-node-1> <other-node-2>
-```
-
-#### Step 5 — Wait for Readiness and Verify Replication
-
-Wait for all three containers (`3/3`) to become `Ready`:
-
-```bash
-kubectl -n "$NS" wait "pod/${POD}" --for=condition=Ready --timeout=180s
-```
-
-Verify that the recreated pod automatically rejoined its shard as a synced Replica and that all slots remain healthy:
-
-```bash
-kubectl -n "$NS" exec "$POD" -c redis -- \
-  env REDISCLI_AUTH="$REDIS_PWD" redis-cli INFO replication | \
-  grep -E '^(role|master_host|master_link_status|master_sync_in_progress):'
-
-kubectl -n "$NS" exec "$POD" -c redis -- \
-  env REDISCLI_AUTH="$REDIS_PWD" redis-cli --cluster check 127.0.0.1:6379
-```
-
-Confirm:
-
-- `role:slave`, `master_link_status:up`, `master_sync_in_progress:0`.
-- `CLUSTER NODES` lists no `fail` or `pfail` entries.
-- `[OK] All nodes agree about slots configuration.` and `[OK] All 16384 slots covered.`
-
-### Migrate a Primary Pod
-
-Suppose `<primary-pod>` (for example, `drc-<instance>-0-0`) is currently a shard Primary (`master`) and `<peer-replica-pod>` (for example, `drc-<instance>-0-1`) is a healthy Replica in the **same shard** (`drc-<instance>-0`).
-
-#### Step 1 — Verify the Peer Replica Is Fully Synced
-
-```bash
-export PRIMARY_POD="<primary-pod>"
-export PEER_REPLICA_POD="<peer-replica-pod>"
-
-kubectl -n "$NS" exec "$PEER_REPLICA_POD" -c redis -- \
-  env REDISCLI_AUTH="$REDIS_PWD" redis-cli INFO replication | \
-  grep -E '^(role|master_host|master_link_status|master_sync_in_progress):'
-```
-
-Confirm `role:slave`, `master_link_status:up`, and `master_sync_in_progress:0`.
-
-#### Step 2 — Run `CLUSTER FAILOVER` on the Peer Replica
-
-Run `CLUSTER FAILOVER` inside the **Replica pod** (`$PEER_REPLICA_POD`) — **not** on the Primary pod:
-
-```bash
-kubectl -n "$NS" exec "$PEER_REPLICA_POD" -c redis -- \
-  env REDISCLI_AUTH="$REDIS_PWD" redis-cli CLUSTER FAILOVER
-```
-
-Expect `OK`. Confirm that `$PRIMARY_POD` has stepped down to `slave` and `$PEER_REPLICA_POD` is now `master`:
-
-```bash
-kubectl -n "$NS" exec "$PRIMARY_POD" -c redis -- \
-  env REDISCLI_AUTH="$REDIS_PWD" redis-cli ROLE
-kubectl -n "$NS" exec "$PEER_REPLICA_POD" -c redis -- \
-  env REDISCLI_AUTH="$REDIS_PWD" redis-cli ROLE
-```
-
-#### Step 3 — Migrate the Former Primary as a Replica
-
-Now that `$PRIMARY_POD` is a Replica, follow Steps 1–5 of [Migrate a Replica Pod](#migrate-a-replica-pod) with `POD="$PRIMARY_POD"` and `PVC="redis-data-${PRIMARY_POD}"`.
-
-## Post-Migration Verification
-
-After all target pods have been moved off `<source-node>`:
-
-1. **Confirm scheduling is restored** on all nodes that should remain active:
-
-   ```bash
-   kubectl uncordon <other-node-1> <other-node-2>
-   # Also uncordon <source-node> if it is staying in the cluster
-   kubectl get nodes
-   ```
-
-2. **Confirm no pods or PVCs remain on `<source-node>`** and that the `Redis` CR reports `Ready`:
-
-   ```bash
-   kubectl -n "$NS" get redis "$INSTANCE"
-   kubectl -n "$NS" get pod -l "redis.kun/name=${INSTANCE}" -o wide
-   kubectl -n "$NS" get pvc -l "redis.kun/name=${INSTANCE}" \
-     -o custom-columns='PVC:.metadata.name,STATUS:.status.phase,VOLUME:.spec.volumeName,NODE:.metadata.annotations.volume\.kubernetes\.io/selected-node'
-   ```
-
-3. **Run a final cluster integrity check** from any pod:
-
-   ```bash
-   kubectl -n "$NS" exec "drc-${INSTANCE}-0-0" -c redis -- \
-     env REDISCLI_AUTH="$REDIS_PWD" redis-cli CLUSTER NODES
-   kubectl -n "$NS" exec "drc-${INSTANCE}-0-0" -c redis -- \
-     env REDISCLI_AUTH="$REDIS_PWD" redis-cli --cluster check 127.0.0.1:6379
-   ```
-
-## Troubleshooting and Notes
-
-- **Pod stays `Pending` after deletion**: Run `kubectl -n "$NS" describe pod "$POD"`. Common causes are insufficient TopoLVM free volume-group capacity on `$TARGET_NODE`, an overly strict `affinityPolicy` (`AntiAffinityInSharding` or `AntiAffinity`) preventing placement on a node that already runs a peer pod, or all eligible nodes remaining cordoned.
-- **Large datasets and replication buffer overflow**: During full resynchronization of a newly recreated Replica, heavy write traffic or large RDB transfers can trigger a `client-output-buffer-limit` disconnect on the Primary. If resync loops, see [Resolve Master-Replica Sync Failure](./How_to_Resolve_Master_Replica_Sync_Failure.md).
-- **Stale `fail` entries on dynamic-IP CNIs**: With Kube-OVN (ACP's default CNI), StatefulSet pods preserve their IP across recreation and `redis-operator` automatically reconciles cluster membership with no orphaned entries. On CNIs that assign a new pod IP (such as Calico), if an orphaned `fail` node remains in `CLUSTER NODES` after migration, clean it up using [Cleanup Invalid Redis Cluster Nodes](./How_to_Cleanup_Invalid_Cluster_Nodes.md).
-- **Avoid migrating a second pod before the first finishes resyncing**: Moving two pods of the same shard simultaneously causes data loss and `CLUSTERDOWN`.
+- **Recreated pod stays `Pending`**: Check `kubectl -n demo describe pod <pod>`. Either `node-3` lacks TopoLVM space in the StorageClass's device class, a hard `affinityPolicy` (`AntiAffinityInSharding` or `AntiAffinity`) blocks co-location with a pod already on `node-3`, or all eligible nodes are still cordoned.
+- **Full resync drops repeatedly on large shards**: Heavy writes during initial RDB transfer can overflow the primary's `client-output-buffer-limit` for replicas. See [Resolve Master-Replica Sync Failure](./How_to_Resolve_Master_Replica_Sync_Failure.md).
+- **Orphaned `fail` entry in `CLUSTER NODES`**: On Kube-OVN, `StatefulSet` pod IPs persist across recreation and `redis-operator` reconciles membership without leftover entries. On CNIs that assign a new pod IP (such as Calico), if an old node ID stays in `fail` state after migration, remove it with [Cleanup Invalid Redis Cluster Nodes](./How_to_Cleanup_Invalid_Cluster_Nodes.md).
