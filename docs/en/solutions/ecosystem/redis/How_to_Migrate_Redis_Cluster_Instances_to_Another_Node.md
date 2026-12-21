@@ -10,7 +10,7 @@ ProductsVersion:
 # How to Migrate Redis Cluster Instances to Another Node
 
 :::info Applicable Versions
-Alauda Container Platform **4.x** with **Alauda Cache Service for Redis OSS** (`redis-operator` 4.x / 5.x, Redis 6.0 / 7.2) using node-local persistent storage (such as TopoLVM).
+Alauda Container Platform **4.x** with **Alauda Data Services Cache E1** (formerly **Alauda Cache Service for Redis OSS** / **Alauda Cache Service E1**; `redis-operator` 4.x / 5.x, Redis 6.0 / 7.2) using node-local persistent storage (such as TopoLVM).
 :::
 
 :::note Terminology
@@ -26,7 +26,7 @@ Because node-local PersistentVolumes are pinned to their host node, simply delet
 ## Environment
 
 - **Platform**: Alauda Container Platform (ACP) 4.x.
-- **Service**: Alauda Cache Service for Redis OSS (`middleware.alauda.io/v1` `Redis` with `spec.arch: cluster`, backed by `DistributedRedisCluster` `redis.kun/v1alpha1` and one `StatefulSet` per shard named `drc-<instance>-<shard>`).
+- **Service**: Alauda Data Services Cache E1 (`middleware.alauda.io/v1` `Redis` with `spec.arch: cluster`, backed by `DistributedRedisCluster` `redis.kun/v1alpha1` and one `StatefulSet` per shard named `drc-<instance>-<shard>`).
 - **Storage**: Node-local CSI storage such as TopoLVM (`ReadWriteOnce`, `WaitForFirstConsumer`).
 - **Topology requirement**: Every shard hosting a pod to be migrated must have **at least one healthy Replica** (`spec.replicas.cluster.slave >= 1`).
 

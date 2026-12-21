@@ -10,7 +10,7 @@ ProductsVersion:
 # How to Migrate Kafka Instances to Another Node
 
 :::info Applicable Versions
-Alauda Container Platform **4.x** with **Alauda Streaming Service for Kafka / Alauda Data Services Streaming E1** (`strimzi-kafka-operator` 4.x, Kafka 3.8 / 4.2 in **KRaft mode**, managed through `RdsKafka`, `KafkaNodePool`, and `StrimziPodSet`).
+Alauda Container Platform **4.x** with **Alauda Data Services Streaming E1** (formerly **Alauda Streaming Service for Kafka**; `strimzi-kafka-operator` 4.x, Kafka 3.8 / 4.2 in **KRaft mode**, managed through `RdsKafka`, `KafkaNodePool`, and `StrimziPodSet`).
 :::
 
 ## Issue

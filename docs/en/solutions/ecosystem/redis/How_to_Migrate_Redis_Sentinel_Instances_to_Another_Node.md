@@ -10,7 +10,7 @@ ProductsVersion:
 # How to Migrate Redis Sentinel Instances to Another Node
 
 :::info Applicable Versions
-Alauda Container Platform **4.x** with **Alauda Cache Service for Redis OSS** (`redis-operator` 4.x / 5.x, Redis 6.0 / 7.2) using node-local persistent storage (such as TopoLVM).
+Alauda Container Platform **4.x** with **Alauda Data Services Cache E1** (formerly **Alauda Cache Service for Redis OSS** / **Alauda Cache Service E1**; `redis-operator` 4.x / 5.x, Redis 6.0 / 7.2) using node-local persistent storage (such as TopoLVM).
 :::
 
 :::note Terminology
@@ -26,7 +26,7 @@ Because node-local PersistentVolumes are pinned to their host node, simply delet
 ## Environment
 
 - **Platform**: Alauda Container Platform (ACP) 4.x.
-- **Service**: Alauda Cache Service for Redis OSS (`middleware.alauda.io/v1` `Redis` with `spec.arch: sentinel`, backed by `RedisFailover` and `RedisSentinel` `databases.spotahome.com/v1`):
+- **Service**: Alauda Data Services Cache E1 (`middleware.alauda.io/v1` `Redis` with `spec.arch: sentinel`, backed by `RedisFailover` and `RedisSentinel` `databases.spotahome.com/v1`):
   - **Redis data pods**: `StatefulSet` `rfr-<instance>` (pods `rfr-<instance>-0..N`, containers `redis` and `redis-exporter`, PVCs `redis-data-rfr-<instance>-<ordinal>`).
   - **Sentinel pods**: `StatefulSet` `rfs-<instance>` (pods `rfs-<instance>-0..2`, containers `sentinel` and `agent`, **stateless — no PVCs**).
 - **Storage**: Node-local CSI storage such as TopoLVM (`ReadWriteOnce`, `WaitForFirstConsumer`).
