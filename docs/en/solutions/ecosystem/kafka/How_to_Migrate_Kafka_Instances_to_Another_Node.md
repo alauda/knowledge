@@ -7,10 +7,10 @@ ProductsVersion:
   - 4.x
 ---
 
-# How to Migrate Kafka Pods to Another Node
+# How to Migrate Kafka Instances to Another Node
 
 :::info Applicable Versions
-Alauda Data Services Streaming E1 4.x (formerly Alauda Streaming Service for Kafka; `strimzi-kafka-operator` 4.x, Kafka 3.8 / 4.2 in KRaft mode) on ACP 4.x, using dynamically provisioned node-local storage such as TopoLVM.
+Alauda Data Services Streaming E1 v4.1–v4.4 (formerly Alauda Streaming Service for Kafka; `strimzi-kafka-operator` v4.1–v4.4, covering Kafka 3.8, 4.1, and 4.2 in KRaft mode) on ACP 4.1–4.5, using dynamically provisioned node-local storage such as TopoLVM. (Streaming E1 v4.0 did not support KRaft; see [Limitations and Notes](#limitations-and-notes) for legacy ZooKeeper clusters.)
 
 For static pre-bound `local` volumes (`kubernetes.io/no-provisioner`), see [Deploy Kafka on Node-Local Disks with Pre-Bound PersistentVolumes](./Deploy_Kafka_with_Local_HostPath_Storage.md).
 :::
@@ -19,17 +19,19 @@ For static pre-bound `local` volumes (`kubernetes.io/no-provisioner`), see [Depl
 
 A TopoLVM volume cannot follow a pod to another node. Draining a worker node evicts any Kafka pod on it, and the replacement pod stays `Pending` behind the cordon because its PersistentVolumeClaim (PVC) is still bound to the volume on the cordoned node.
 
-In `strimzi-kafka-operator` 4.x, Kafka broker and KRaft controller pods are managed by `StrimziPodSet`, while PVCs are managed by `strimzi-cluster-operator`. Do not delete PVCs and pods manually: `StrimziPodSet` recreates a deleted pod immediately, whereas `strimzi-cluster-operator` only creates missing PVCs on its reconciliation loop. Instead, annotate the pod with `strimzi.io/delete-pod-and-pvc="true"`. On reconciliation, the operator checks cluster health, deletes the pod and its PVC (even when `deleteClaim: false` is set), creates a fresh PVC, and starts a new pod on an eligible schedulable node. The broker or controller formats an empty log directory with the existing `ClusterId` and replicates its partitions or KRaft metadata log back from its peers.
+In `strimzi-kafka-operator` v4.1+, Kafka broker and KRaft controller pods are managed by `StrimziPodSet`, while PVCs are managed by `strimzi-cluster-operator`. Do not delete PVCs and pods manually: `StrimziPodSet` recreates a deleted pod immediately, whereas `strimzi-cluster-operator` creates missing PVCs only during reconciliation.
 
-:::danger Single-replica topics lose data
-Wiping a broker's PVC destroys every replica stored on that disk. If any topic (including `__consumer_offsets` or `__transaction_state`) has `ReplicationFactor: 1` with partitions on that broker, those partitions lose data permanently. Raise their replication factor or reassign them off the broker before migrating it.
+Instead, annotate the pod with `strimzi.io/delete-pod-and-pvc="true"`. On the next reconciliation, `strimzi-cluster-operator` deletes the pod and its PVC (even when `deleteClaim: false` is set), creates a fresh PVC, and starts a new pod on a schedulable node. The recreated broker or controller formats an empty log directory with the existing `ClusterId` and replicates its partitions or KRaft metadata log back from its peers.
+
+:::danger The annotation skips replication and quorum checks
+`strimzi-cluster-operator` runs `ManualPodCleaner` **before** rolling-update health checks: it deletes the annotated pod and PVC unconditionally without verifying partition ISR or KRaft quorum. Furthermore, wiping a broker's PVC destroys every replica on that disk; any topic (including `__consumer_offsets` or `__transaction_state`) with `ReplicationFactor: 1` on that broker loses data permanently. The checks in [Prerequisites](#prerequisites) are your only safeguard.
 :::
 
-## Before You Start
+## Prerequisites
 
-The examples below evacuate `node-0` onto a new worker node `node-3` for `RdsKafka` instance `mykafka` in namespace `demo` (3 brokers in `KafkaNodePool` `broker-c4e8a1`, 3 dedicated controllers in `controller-c4e8a1`, `node-1` and `node-2` remaining in service).
+The examples below evacuate `node-0` onto a replacement worker node `node-3` for `RdsKafka` instance `mykafka` in namespace `demo` (3 brokers in `KafkaNodePool` `broker-c4e8a1`, 3 dedicated controllers in `controller-c4e8a1`, with `node-1` and `node-2` remaining in service).
 
-### 1. Why a spare target node is required
+### Spare target node and pod anti-affinity
 
 By default, `RdsKafka` adds hard pod anti-affinity (`requiredDuringSchedulingIgnoredDuringExecution` on `kubernetes.io/hostname`) within the broker pool (`strimzi.io/broker-role: "true"`) and separately within the controller pool (`strimzi.io/controller-role: "true"`):
 
@@ -37,15 +39,17 @@ By default, `RdsKafka` adds hard pod anti-affinity (`requiredDuringSchedulingIgn
 kubectl -n demo get kafkanodepool -l strimzi.io/cluster=mykafka -o yaml | grep -A 16 'affinity:'
 ```
 
-In a 3-broker, 3-controller cluster running across `node-0`, `node-1`, and `node-2`, no pod from `node-0` can schedule onto `node-1` or `node-2` without violating that rule. Add the replacement worker node `node-3` (with TopoLVM space available) before evacuating `node-0`:
+In a 3-broker, 3-controller cluster running across `node-0`, `node-1`, and `node-2`, no pod from `node-0` can schedule onto `node-1` or `node-2` without violating that rule. Confirm the replacement node `node-3` is `Ready` and has enough free TopoLVM capacity (reported in bytes) before evacuating `node-0`:
 
 ```bash
 kubectl get nodes -o custom-columns='NODE:.metadata.name,READY:.status.conditions[?(@.type=="Ready")].status,TOPOLVM_FREE:.metadata.annotations.capacity\.topolvm\.cybozu\.com/00default'
 ```
 
-*(In a non-production cluster with no spare node, you would first have to override `spec.kafka.template.pod.affinity` and `spec.controller.template.pod.affinity` on `RdsKafka` with `preferredDuringSchedulingIgnoredDuringExecution`, which rolls the cluster and removes single-node fault isolation.)*
+:::note Non-production clusters without a spare node
+If no fourth node is available, you must first override `spec.kafka.template.pod.affinity` and `spec.controller.template.pod.affinity` on `RdsKafka` to use `preferredDuringSchedulingIgnoredDuringExecution`. Doing so triggers a rolling restart of the cluster and removes single-node fault isolation.
+:::
 
-### 2. Check pod placement, topic replication, and KRaft quorum
+### Pod placement, topic replication, and KRaft quorum
 
 List the pods and PVCs to see what sits on `node-0`:
 
@@ -55,16 +59,16 @@ kubectl -n demo get pvc -l strimzi.io/cluster=mykafka \
   -o custom-columns='PVC:.metadata.name,STATUS:.status.phase,VOLUME:.spec.volumeName,NODE:.metadata.annotations.volume\.kubernetes\.io/selected-node'
 ```
 
-Suppose `node-0` hosts `mykafka-broker-c4e8a1-2` and `mykafka-controller-c4e8a1-4`.
+In the commands below, `node-0` hosts `mykafka-broker-c4e8a1-2` and `mykafka-controller-c4e8a1-4`.
 
-From any running broker pod (pass `--command-config <client.properties>` if your internal listener requires SASL or TLS; see [How to Access Kafka with Username and Password](./How_to_Access_Kafka_with_Username_and_Password.md)), verify that:
+From any running broker pod, verify three conditions before migrating anything (if your internal listener requires SASL or TLS, pass `--command-config <client.properties>` to `kafka-topics.sh` and `kafka-metadata-quorum.sh`, and `--admin.config <client.properties>` to `kafka-leader-election.sh` in Step 4; see [Access a Kafka Cluster with Username and Password](./How_to_Access_Kafka_with_Username_and_Password.md)):
 
-1. No topic uses `ReplicationFactor: 1`.
+1. No topic uses `ReplicationFactor: 1` (raise the replication factor or reassign any `RF=1` topic first).
 2. Zero partitions are currently under-replicated.
 3. Every KRaft controller voter (`Leader` and `Follower`s) reports `Lag` `0`.
 
 ```bash
-# 1. Must print nothing (or reassign any RF=1 topic first)
+# 1. Must print nothing
 kubectl -n demo exec mykafka-broker-c4e8a1-0 -- \
   /opt/kafka/bin/kafka-topics.sh --bootstrap-server mykafka-kafka-bootstrap:9092 \
   --describe | grep 'ReplicationFactor: 1\b' || true
@@ -98,7 +102,7 @@ Also check `min.insync.replicas`: with `ReplicationFactor: 3` and `min.insync.re
 
 Migrate **one pod at a time**. Never annotate two brokers or two controllers at once.
 
-### Step 1: Cordon the source node
+### Step 1 — Cordon the source node
 
 Cordon `node-0` so recreated pods cannot land back on it (if your cluster has multiple spare nodes and you want pods strictly on `node-3`, cordon the other spare nodes as well; `node-1` and `node-2` are already excluded by hard pod anti-affinity):
 
@@ -106,25 +110,33 @@ Cordon `node-0` so recreated pods cannot land back on it (if your cluster has mu
 kubectl cordon node-0
 ```
 
-### Step 2: Migrate the broker pod (`mykafka-broker-c4e8a1-2`)
+### Step 2 — Migrate the broker pod (`mykafka-broker-c4e8a1-2`)
 
-Annotate the broker pod for pod-and-PVC replacement. Strimzi acts on its periodic 2-minute timer by default; touching an annotation on the `Kafka` resource triggers watch reconciliation immediately:
+Record the current PVC UID first: immediately after you add the annotation, the old pod is still `Ready` and no partitions are under-replicated yet, so waiting on pod readiness before the PVC UID changes can return before `strimzi-cluster-operator` has started the replacement. `strimzi-cluster-operator` reconciles on a 2-minute timer by default; updating an annotation on the `Kafka` resource triggers a watch reconciliation immediately:
 
 ```bash
+PVC=data-mykafka-broker-c4e8a1-2
+OLD_UID=$(kubectl -n demo get pvc "$PVC" -o jsonpath='{.metadata.uid}')
+
 kubectl -n demo annotate pod mykafka-broker-c4e8a1-2 strimzi.io/delete-pod-and-pvc="true" --overwrite
 kubectl -n demo annotate kafka mykafka strimzi.io/reconcile-ts="$(date +%s)" --overwrite
+
+until NEW_UID=$(kubectl -n demo get pvc "$PVC" -o jsonpath='{.metadata.uid}' 2>/dev/null) \
+  && [ -n "$NEW_UID" ] && [ "$NEW_UID" != "$OLD_UID" ]; do
+  sleep 5
+done
 ```
 
-Wait for Strimzi to replace `data-mykafka-broker-c4e8a1-2` with a new volume on `node-3` and bring `mykafka-broker-c4e8a1-2` back to `1/1 Running`:
+Once the new PVC exists, wait for `mykafka-broker-c4e8a1-2` to schedule onto `node-3` and reach `1/1 Running`:
 
 ```bash
+kubectl -n demo wait pod/mykafka-broker-c4e8a1-2 --for=condition=Ready --timeout=300s
 kubectl -n demo get pod mykafka-broker-c4e8a1-2 -o wide
 kubectl -n demo get pvc data-mykafka-broker-c4e8a1-2 \
   -o custom-columns='PVC:.metadata.name,STATUS:.status.phase,VOLUME:.spec.volumeName,NODE:.metadata.annotations.volume\.kubernetes\.io/selected-node'
-kubectl -n demo wait pod/mykafka-broker-c4e8a1-2 --for=condition=Ready --timeout=300s
 ```
 
-Before moving anything else, wait until partition replication finishes and `--under-replicated-partitions` returns empty output:
+Before moving anything else, wait until partition replication finishes and `--under-replicated-partitions` prints nothing:
 
 ```bash
 kubectl -n demo exec mykafka-broker-c4e8a1-0 -- \
@@ -132,18 +144,26 @@ kubectl -n demo exec mykafka-broker-c4e8a1-0 -- \
   --describe --under-replicated-partitions
 ```
 
-### Step 3: Migrate the KRaft controller pod (`mykafka-controller-c4e8a1-4`)
+### Step 3 — Migrate the KRaft controller pod (`mykafka-controller-c4e8a1-4`)
 
-If you are moving multiple controllers across several nodes, move `Follower` controllers before the active `Leader` (`NodeId` `3` in the sample above; in combined broker+controller pools, apply the same follower-before-leader order and check both `--under-replicated-partitions` and quorum lag after each pod). When you do migrate the active `Leader`, Raft elects one of the two synced followers and the recreated pod rejoins as a `Follower`.
+If you are moving multiple controllers across several nodes, move `Follower` controllers before the active `Leader` (`NodeId` `3` in the sample above; in combined broker+controller pools, apply the same follower-before-leader order and check both `--under-replicated-partitions` and quorum lag after each pod). When you migrate the active `Leader`, Raft elects one of the two synced followers and the recreated pod rejoins as a `Follower`.
 
-Annotate the controller pod and trigger reconciliation:
+Record the controller PVC's UID, annotate the pod, trigger reconciliation, and wait for the replacement PVC to appear:
 
 ```bash
+PVC=data-mykafka-controller-c4e8a1-4
+OLD_UID=$(kubectl -n demo get pvc "$PVC" -o jsonpath='{.metadata.uid}')
+
 kubectl -n demo annotate pod mykafka-controller-c4e8a1-4 strimzi.io/delete-pod-and-pvc="true" --overwrite
 kubectl -n demo annotate kafka mykafka strimzi.io/reconcile-ts="$(date +%s)" --overwrite
+
+until NEW_UID=$(kubectl -n demo get pvc "$PVC" -o jsonpath='{.metadata.uid}' 2>/dev/null) \
+  && [ -n "$NEW_UID" ] && [ "$NEW_UID" != "$OLD_UID" ]; do
+  sleep 5
+done
 ```
 
-Wait for `mykafka-controller-c4e8a1-4` to start on `node-3` with a new bound PVC and confirm all three voters report `Lag` `0`:
+Wait for `mykafka-controller-c4e8a1-4` to reach `Ready` on `node-3` and confirm all three voters report `Lag` `0`:
 
 ```bash
 kubectl -n demo wait pod/mykafka-controller-c4e8a1-4 --for=condition=Ready --timeout=300s
@@ -154,7 +174,7 @@ kubectl -n demo exec mykafka-broker-c4e8a1-0 -- \
   describe --replication
 ```
 
-### Step 4: Move stateless pods and rebalance partition leaders
+### Step 4 — Move stateless pods and rebalance partition leaders
 
 If `mykafka-entity-operator-*` or `mykafka-kafka-exporter-*` is still running on `node-0`, delete that pod so its `Deployment` recreates it on an uncordoned node:
 
@@ -162,7 +182,7 @@ If `mykafka-entity-operator-*` or `mykafka-kafka-exporter-*` is still running on
 kubectl -n demo delete pod <stateless-pod-on-node-0>
 ```
 
-Clean up the temporary annotation (and uncordon any nodes that are staying in service), then trigger preferred leader election so partition leadership returns to a balanced distribution across all brokers:
+Remove the temporary reconciliation annotation (and uncordon any nodes that are staying in service), then run preferred leader election so partition leadership returns to a balanced distribution across all brokers (if your internal listener requires SASL or TLS, pass `--admin.config <client.properties>`, which works across Kafka 3.8, 4.1, and 4.2; `--command-config` is supported on `kafka-leader-election.sh` starting in Kafka 4.2 only):
 
 ```bash
 kubectl -n demo annotate kafka mykafka strimzi.io/reconcile-ts-
@@ -178,7 +198,8 @@ kubectl -n demo get kafka mykafka
 kubectl -n demo get pod -l strimzi.io/cluster=mykafka -o wide
 ```
 
-## Notes
+## Limitations and Notes
 
-- **Legacy ZooKeeper clusters (`spec.mode: Zookeeper`)**: Clusters still running ZooKeeper on Kafka 3.8 / ACP 3.x use the same `strimzi.io/delete-pod-and-pvc="true"` pod annotation. Move ZooKeeper followers before the ZooKeeper leader (one pod at a time), then move Kafka brokers one at a time while waiting for `--under-replicated-partitions` to clear after each broker.
-- **Pinning Kafka to dedicated nodes**: To confine Kafka pods permanently to labeled/tainted middleware nodes, see [Schedule Kafka on Dedicated Middleware Nodes with Affinity, Taints, and Tolerations](./Kafka_Node_Placement_Affinity_Taints_Guide.md).
+- **What was tested**: Exercised end-to-end on ACP `4.5.0` with TopoLVM (`topolvm-operator` `v4.5.13`) and Alauda Data Services Streaming E1 `v4.4` (`strimzi-kafka-operator` `v4.4.3`, Kafka `4.2.2` in KRaft mode with 3 dedicated brokers and 3 dedicated controllers), covering broker migration, follower controller migration, active leader controller migration, preferred leader election, and message verification without loss. Compatibility details for Streaming E1 `v4.0`–`v4.3` (Kafka `3.8` and `4.1`) were verified against the operator source and release notes.
+- **Legacy ZooKeeper clusters (`spec.mode: Zookeeper`)**: Supported only on Streaming E1 `v4.0` and `v4.1` (ACP `4.0`–`4.2`, Kafka `2.8` / `3.8`); `strimzi-cluster-operator` `v4.2` and later no longer reconcile ZooKeeper-mode instances, so the annotation has no effect on `v4.2+`. On `v4.0` and `v4.1`, apply `strimzi.io/delete-pod-and-pvc="true"` to one ZooKeeper follower at a time before the ZooKeeper leader, then to one Kafka broker at a time while waiting for `--under-replicated-partitions` to clear after each broker.
+- **Pinning Kafka to dedicated nodes**: To confine Kafka pods permanently to labeled or tainted middleware nodes, see [Schedule Kafka on Dedicated Middleware Nodes with Affinity, Taints, and Tolerations](./Kafka_Node_Placement_Affinity_Taints_Guide.md).
