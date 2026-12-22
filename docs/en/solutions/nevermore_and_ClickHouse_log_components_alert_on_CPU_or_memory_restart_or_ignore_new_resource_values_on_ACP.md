@@ -76,6 +76,14 @@ This is the opposite situation to Cause 5, where no `rpch` exists.
 
 The "10 cores" is the sum of the containers' CPU **limits**, not their requests and not their actual usage. Pod scheduling counts only requests against the node's allocatable CPU, and the sum of limits on a node may exceed the node's physical CPU. The figure therefore takes nothing away from scheduling capacity.
 
+### Cause 9: The ClickHouse system log tables grow too large
+
+ClickHouse writes its own logs to `system.text_log` and `system.trace_log`, and these tables can become very large, especially while the ClickHouse cluster has faults. They add CPU and memory load to a cluster whose alarms are already high. Setting both log levels to `warning`, shortening their TTL and disabling the profiler settings limits the growth.
+
+### Cause 10: Host transparent huge pages are set to always
+
+The platform requires host transparent huge pages to be `madvise`; `never` is recommended. With `/sys/kernel/mm/transparent_hugepage/enabled` at `always`, ClickHouse CPU and memory usage can stay high.
+
 ## Resolution
 
 ### Cause 1: The nevermore log container is OOMKilled on one node after a short memory surge
@@ -182,6 +190,58 @@ Upgrade the log components to `log-4.3.2` (ACP 4.3.2), using the package provide
 
 No reduction is needed. The 10 cores are the combined CPU limits of `nevermore` and `zeus`. Limits do not reserve CPU and do not reduce what the scheduler can place on the node. The only condition is that the actual CPU usage of all containers on the node stays below the node's total CPU. Show the three numbers side by side: requests, limits and live usage (Diagnostic Step 6).
 
+### Cause 9: The ClickHouse system log tables grow too large
+
+1. Save the ClickHouseInstallation and check the tables (Diagnostic Step 7).
+
+   > **Warning:** Changing it rolls the ClickHouse pods and pauses log queries and writes while each restarts. Precondition: a system log table is large and a maintenance window is available. Rollback: `kubectl apply -f /tmp/cpaas-clickhouse.before.yaml` restores the previous configuration.
+
+   ```bash
+   kubectl -n cpaas-system get chi cpaas-clickhouse -o yaml > /tmp/cpaas-clickhouse.before.yaml
+   kubectl -n cpaas-system edit chi cpaas-clickhouse
+   ```
+
+   Set these values, or add the missing lines:
+
+   ```yaml
+   spec:
+     configuration:
+       settings:
+         text_log/database: system
+         text_log/table: text_log
+         text_log/level: warning
+         text_log/ttl: "event_date + INTERVAL 7 DAY DELETE"
+         trace_log/database: system
+         trace_log/table: trace_log
+         trace_log/level: warning
+         trace_log/ttl: "event_date + INTERVAL 1 DAY DELETE"
+         global_profiler_real_time_period_ns: "0"
+         global_profiler_cpu_time_period_ns: "0"
+       profiles:
+         default/query_profiler_real_time_period_ns: "0"
+         default/query_profiler_cpu_time_period_ns: "0"
+   ```
+
+2. Watch the table sizes.
+
+### Cause 10: Host transparent huge pages are set to always
+
+1. On each ClickHouse node, read the setting:
+
+   ```bash
+   cat /sys/kernel/mm/transparent_hugepage/enabled
+   ```
+
+   `[always] madvise never` matches this cause.
+
+2. Set `madvise` (`never` is recommended):
+
+   > **Warning:** This changes a kernel setting on the node; the write applies immediately and does not restart ClickHouse. To keep it across a reboot, add the kernel boot parameter `transparent_hugepage=madvise` (or `never`) and reboot the nodes one at a time. Precondition: the setting is `[always]`. Rollback: write `always` back, or remove the boot parameter and reboot.
+
+   ```bash
+   echo madvise | sudo tee /sys/kernel/mm/transparent_hugepage/enabled
+   ```
+
 ## Diagnostic Steps
 
 1. For `nevermore`, find the node, the container and the reason:
@@ -241,6 +301,16 @@ No reduction is needed. The 10 cores are the combined CPU limits of `nevermore` 
    ```
 
    A large total under `lim=` with small requests and low `top` values is Cause 8. In `Allocated resources`, the `Limits` column may be above 100%. The `Requests` column is what scheduling uses.
+
+7. Check the system log tables and host transparent huge pages:
+
+   ```bash
+   kubectl -n cpaas-system exec <ck-pod> -c clickhouse -- clickhouse-client --query \
+     "SELECT table, sum(bytes_on_disk) FROM system.parts WHERE database='system' AND table IN ('text_log','trace_log') AND active GROUP BY table"
+   cat /sys/kernel/mm/transparent_hugepage/enabled
+   ```
+
+   Large `text_log` or `trace_log` tables are Cause 9; `[always]` is Cause 10.
 
 ## Related Information
 
