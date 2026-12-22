@@ -9,6 +9,7 @@ ProductsVersion:
   - "4.0"
   - "4.2"
   - "4.3"
+  - "4.5.1"
 ---
 
 # Node upgrade stuck on a broken node runtime: runc, docker-runc, nvidia runtime, or a Docker version loop on ACP
@@ -24,6 +25,7 @@ A node upgrade does not finish because the container runtime on one node does no
 - New Pods fail before they run with `init seccomp caused permission denied` on the pause container.
 - After a reboot Docker crash-loops because it cannot execute `/usr/bin/nvidia-container-runtime`.
 - The cluster page keeps showing the cluster as upgrading while Docker on a host restarts again and again and the `upgrade-cri` Pod is recreated in a loop.
+- After the `global` cluster upgrade to ACP 4.5.1, one node still reports the old containerd version in the platform, although `containerd --version` on the node shows the upgraded version, and the node's `upgrade-cri` Pod does not finish.
 
 Related articles: "Node upgrade stalls at the Kubernetes stage: NotReady node, Calico, batch job, or apiserver manifest backup on ACP" covers failures after the runtime works; "Container runtime conflicts on ACP nodes: Docker, podman, docker-runc, and overwritten runtime binaries" covers runtime conflicts outside an upgrade.
 
@@ -55,6 +57,10 @@ After an upgrade to 4.0.12, a reboot leaves docker crash-looping. `/usr/bin/nvid
 ### Cause 5: Docker restarts in a loop because upmachine and upmachinepool name a different Docker version
 
 The cluster stays in the upgrading state, Docker on one host restarts over and over, and the `upgrade-cri` Pod is recreated each time. On the global cluster, the Docker version in `spec` of the `upmachine` and `upmachinepool` objects for that host is not the Docker version installed on the host. The upgrade keeps trying to converge the host to the version in those objects, so it repeats the Docker upgrade and restarts Docker on every pass. If the platform components are also largely abnormal, repair them first; the Docker loop continues until both objects name the host's real version.
+
+### Cause 6: a containerd process started from a command line or a script is running on the node
+
+A containerd process that was started from the command line or a script, not by the platform's `containerd` systemd service, was running on the node during the upgrade. On that node `containerd --version` already reported the upgraded version, but the platform still showed the old containerd version for the node and the node's `upgrade-cri` Pod stayed stuck.
 
 ## Resolution
 
@@ -187,6 +193,49 @@ kubelet connects to `/run/cri-dockerd.sock` once `cri-docker` is active.
    kubectl get pods -A -w | grep upgrade-cri
    ```
 
+### Cause 6: a containerd process started from a command line or a script is running on the node
+
+1. On the node, compare the `containerd` service with the containerd processes that are running:
+
+   ```bash
+   systemctl status containerd --no-pager
+   systemctl show containerd -p MainPID -p ActiveState
+   ps -eo pid,ppid,lstart,cmd | grep '[c]ontainerd'
+   ```
+
+   A containerd process whose PID is not the `MainPID` of the service and whose command line was started from a shell or a script is the non-platform process.
+
+2. Delete that non-platform containerd process.
+
+   > **Warning:** Killing a containerd process interrupts container management on the node; new containers, image pulls, `exec`, `logs`, and status reporting on this node fail until containerd is running again. Do this only when the process is confirmed not to be the `containerd` service (`MainPID` differs) and was started from a command line or a script. The platform `containerd` service is not affected; do not stop it.
+
+   ```bash
+   kill <pid>
+   ```
+
+3. Confirm that the platform containerd service is `active (running)`:
+
+   ```bash
+   systemctl status containerd --no-pager
+   ```
+
+   Expected: `Active: active (running)`.
+
+4. Only after containerd is active, delete the stuck `upgrade-cri` Pod so the upgrade continues.
+
+   > **Warning:** Deleting the Pod removes the stuck CRI upgrade run for this node and lets the node upgrade continue. Do this only when `systemctl status containerd` shows `active (running)` on the node and the Pod for that node is still not finished. Rollback: the controller that created the Pod recreates it if the stage is still needed.
+
+   ```bash
+   kubectl get pods -n kube-system -o wide | grep upgrade-cri
+   kubectl -n kube-system delete pod global-pool-master-<node-ip>-upgrade-cri
+   ```
+
+5. Watch the node report the target runtime version and the upgrade continue:
+
+   ```bash
+   kubectl get nodes -o wide
+   ```
+
 ## Diagnostic Steps
 
 On the failing node, collect the runtime and kubelet state before changing files:
@@ -206,5 +255,6 @@ command -v docker docker-runc
 | `init seccomp caused permission denied`, and `docker-runc` exists | 3 |
 | docker log cannot execute `/usr/bin/nvidia-container-runtime`, then `/run/cri-dockerd.sock` refused | 4 |
 | Docker restarting in a loop, `upgrade-cri` recreated, and the `upmachine` / `upmachinepool` Docker version differs from the host | 5 |
+| The platform still shows the old containerd version on one node while `containerd --version` on the node shows the new one, and a containerd process started from a command line or a script is running | 6 |
 
 A node that returns to `Ready` with new Pods `Running` is recovered. If the node is `NotReady` only while kubelet configuration is being changed, or Calico or the control-plane stage fails, see "Node upgrade stalls at the Kubernetes stage: NotReady node, Calico, batch job, or apiserver manifest backup on ACP".

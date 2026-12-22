@@ -16,6 +16,7 @@ ProductsVersion:
 After a platform upgrade, or around certificate monitoring in general, alerts do not behave as expected:
 
 - Kubernetes certificate alerts keep firing after an upgrade for certificate files with hundreds of negative days of validity, or for certificate Secrets that were already deleted.
+- After an upgrade, many certificate alerts fire, concentrated on node certificates and the super-admin certificate: `/var/lib/kubelet/pki/kubelet.crt` and `/etc/kubernetes/super-admin.conf` are expired, while the certificates kubelet actually uses are valid.
 - The global cluster keeps reporting `sentry-serving-cert` below `10.00d` for a workload cluster whose machines are powered off.
 - Certificate expiry warnings fire 30 days and 10 days ahead (`平台组件证书的到期时间即将到期(小于10天)`), more often than the site wants.
 - During a cluster upgrade, restart alerts name business containers that did not restart.
@@ -55,6 +56,15 @@ The platform certificate alert expression matches workload certificates as well,
 ### Cause 6: the certificate-expired rule chart fails to load because the vmselect query times out
 
 In a cluster-level policy `证书告警策略` (certificate alert policy), the rule `平台组件证书已到期 <= 0d 且持续 1 分钟` (level `灾难` disaster) is firing, while the 30-day and 10-day rules in the same policy are normal. The rule's expression covers every certificate in the cluster, and its query exceeds the `vmselect` query time limits, so the chart shows `加载失败，请 刷新`. A similar 4.1 symptom is Cause 3 of [Certificates tab missing, platform domain certificate not listed, or certificate alert shows no data on ACP](Certificates_tab_missing_platform_domain_certificate_not_listed_or_certificate_alert_shows_no_data_on_ACP.md).
+
+### Cause 7: expired node certificate files that the platform no longer uses keep alerting after an upgrade
+
+The Kubernetes certificate rule counts certificate files on the nodes as well as TLS Secrets. After an upgrade, two node files that no component uses can still be expired and keep the alert firing:
+
+- `/etc/kubernetes/super-admin.conf` is expired. The platform uses `/etc/kubernetes/admin.conf`; the super-admin file is no longer used and can be deleted.
+- `/var/lib/kubelet/pki/kubelet.crt` is expired, while `/etc/kubernetes/pki/kubelet.crt` is valid. kubelet's `tlsCertFile` points to `/etc/kubernetes/pki/kubelet.crt` and its client certificate is `/var/lib/kubelet/pki/kubelet-client-current.pem`; `/var/lib/kubelet/pki/kubelet.crt` is no longer used and can be moved to another directory to keep it.
+
+Because these files are expired, their alerts continue although the certificates in use are valid and the nodes work normally. Platform component certificate alerts are separate: list the `Certificate` objects and check the `tls.crt` of the Secret named in the alert to see which certificate is really expired.
 
 ## Resolution
 
@@ -156,6 +166,48 @@ A business certificate that is really near expiry is for its owner to renew. To 
 
 4. Disable the cluster-wide certificate policy from its action menu under **Operations Center > Alerts > Alert Policies**, and make sure the general certificate policy of the `global` cluster covers the platform certificates.
 
+### Cause 7: expired node certificate files that the platform no longer uses keep alerting after an upgrade
+
+1. On each node the alert names, check the dates of the alerting file and of the certificates kubelet actually uses, and read the kubelet configuration:
+
+   ```bash
+   grep -n -E 'tlsCertFile|tlsPrivateKeyFile' /var/lib/kubelet/config.yaml
+   openssl x509 -in /var/lib/kubelet/pki/kubelet.crt -noout -dates -subject
+   openssl x509 -in /etc/kubernetes/pki/kubelet.crt -noout -dates -subject
+   openssl x509 -in /var/lib/kubelet/pki/kubelet-client-current.pem -noout -dates -subject
+   ```
+
+   Continue only when the alerting file is expired, `tlsCertFile` points to `/etc/kubernetes/pki/kubelet.crt`, and both the serving certificate and `kubelet-client-current.pem` are still valid.
+
+2. Move the unused `/var/lib/kubelet/pki/kubelet.crt` out of `/var/lib/kubelet/pki/` and keep a copy.
+
+   > **Warning:** Moving the file removes it from the node certificate scan, and the alert for it stops after the next scrape. Do this only when `tlsCertFile` points to `/etc/kubernetes/pki/kubelet.crt` and that certificate and `kubelet-client-current.pem` are valid. It does not affect kubelet. Rollback: move the file back to `/var/lib/kubelet/pki/kubelet.crt`.
+
+   ```bash
+   umask 077
+   mkdir -p "$HOME/moved-node-certs"
+   mv /var/lib/kubelet/pki/kubelet.crt "$HOME/moved-node-certs/kubelet.crt"
+   ```
+
+3. On each node whose alert names `/etc/kubernetes/super-admin.conf`, back it up and delete it.
+
+   > **Warning:** Deleting the file makes any client configured with that exact kubeconfig fail authentication. Do this only when the alert names `/etc/kubernetes/super-admin.conf` and it is expired; the platform uses `/etc/kubernetes/admin.conf`. Rollback: copy the backup back to `/etc/kubernetes/super-admin.conf`.
+
+   ```bash
+   umask 077
+   cp -a /etc/kubernetes/super-admin.conf /root/super-admin.conf.bak
+   rm /etc/kubernetes/super-admin.conf
+   ```
+
+4. For an alert on a platform component certificate, list the `Certificate` objects and check the `notAfter` of the Secret named in the alert:
+
+   ```bash
+   kubectl get certificate -A
+   kubectl get secret -n <namespace> <tls-secret> -o jsonpath='{.data.tls\.crt}' | base64 -d | openssl x509 -dates -subject -noout
+   ```
+
+   A certificate whose `notAfter` is in the past is a real expiry; handle it with the articles linked below rather than by moving node files.
+
 ## Diagnostic Steps
 
 1. After an upgrade, certificate alerts that name files with large negative validity or Secrets that do not exist: check the object and the series (Cause 1):
@@ -174,3 +226,12 @@ A business certificate that is really near expiry is for its owner to renew. To 
 4. A restart alert during an upgrade with unchanged `restartCount` and two series that differ only in `instance`: Cause 4.
 
 5. A certificate alert that names a business TLS Secret: Cause 5. A certificate rule chart with `加载失败，请 刷新`: Cause 6.
+
+6. After an upgrade, alerts name `/var/lib/kubelet/pki/kubelet.crt` or `/etc/kubernetes/super-admin.conf`, those files are expired, and `tlsCertFile` and `kubelet-client-current.pem` are valid: Cause 7. Check which certificate a platform component alert names:
+
+   ```bash
+   kubectl get certificate -A
+   kubectl get secret -n <namespace> <tls-secret> -o jsonpath='{.data.tls\.crt}' | base64 -d | openssl x509 -dates -subject -noout
+   ```
+
+   A Secret whose `notAfter` is in the past is a real platform component certificate expiry; see "Expired platform component certificate Secret such as hco-webhook-service-cert not reissued on ACP" or "Platform certificate expiry alert for a cert-manager serving certificate that renews by itself on ACP".

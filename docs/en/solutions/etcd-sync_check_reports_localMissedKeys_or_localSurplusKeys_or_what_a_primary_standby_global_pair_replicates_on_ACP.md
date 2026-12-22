@@ -36,7 +36,7 @@ Some keys differ between the clusters by design and need no action:
 - Platform alert and monitoring rules (`ait.alauda.io/alertrules/cpaas-system/cpaas-*-rules`, `monitoring.coreos.com/prometheusrules/cpaas-system/cpaas-*-rules`, `operator.victoriametrics.com/vmrules/cpaas-system/cpaas-*-rules`), and the etcd-sync monitor dashboard.
 - Inspection results (`ait.alauda.io/inspections/inspection-<date>-<id>` and `inspectiondetails/...`), a `cluster.alauda.io/moduleinfoes/<name>` entry, and an empty `productentries` key.
 
-With `localMissedKeys [0]`, the synchronization is normal; surplus keys from the list above do not affect business workloads or platform use. A daily inspection whose 4 missed and 88 surplus keys all fall into these classes needs no handling either.
+With `localMissedKeys [0]`, the synchronization is normal; surplus keys from the list above do not affect business workloads or platform use. A daily inspection whose 4 missed and 88 surplus keys all fall into these classes needs no handling either. The platform team confirms that keys of these classes can be ignored and need no manual handling, and a difference made up of these expected keys does not affect a primary/standby failover drill.
 
 ### Cause 2: a few missed keys clear after the etcd-sync leader Pod is restarted
 
@@ -65,7 +65,7 @@ The two clusters do not need full node-to-node connectivity. The reference desig
 
 ### Cause 1: platform surplus keys and rotated platform objects are expected differences
 
-Compare each listed key with the classes above. If `localMissedKeys` is `0` and every surplus key belongs to those classes, no action is needed. Do not delete these keys from the standby. Only a difference in a key that the business itself writes needs to be reviewed with the operations team before anything is deleted.
+Compare each listed key with the classes above. If `localMissedKeys` is `0` and every surplus key belongs to those classes, no action is needed. Do not delete these keys from the standby. Only a difference in a key that the business itself writes needs to be reviewed with the operations team before anything is deleted. Keys that fall into the expected classes can be ignored and need no manual handling.
 
 ### Cause 2: a few missed keys clear after the etcd-sync leader Pod is restarted
 
@@ -145,7 +145,7 @@ if [[ $mirror_svc =~ ^[0-9a-fA-F:]+$ ]]; then mirror_host="[$mirror_svc]"; else 
 curl -g "http://${mirror_host}/check"
 ```
 
-- `localMissedKeys [0]` and only platform surplus keys such as `etcd-sync-monitor` and `disabletokens`: Cause 1, normal.
+- `localMissedKeys [0]` and only platform surplus keys such as `etcd-sync-monitor` and `disabletokens`: Cause 1, normal. These expected differences need no manual handling and do not affect a primary/standby failover drill.
 - A few missed keys of platform objects: Cause 2.
 - `clickhouse-operator` still missed after a restart: Cause 3.
 - Missing plugins, feature gates, or customized keys such as `ait.alauda.io/notifications`: Cause 4.

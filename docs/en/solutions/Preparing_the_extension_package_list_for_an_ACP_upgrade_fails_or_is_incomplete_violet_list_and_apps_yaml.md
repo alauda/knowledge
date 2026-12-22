@@ -19,6 +19,7 @@ While collecting the extension packages for a platform upgrade:
 - The extension list exported with `violet` is pasted into the Alauda Customer Portal download page and the upload returns an error. After the YAML is fixed, Marketplace > Batch Download > Upgrade > Post-ACP v4.0 Upgrades (for example target `v4.3.0`, architecture `amd64`) shows `No Application` in the Packages list.
 - After `apps.yaml` is imported, many packages are listed with several versions each.
 - `apps.yaml` entries do not match on the Alauda Customer Portal (`logapi`, `logagent` reported missing), a scenario category misses `log-center`, and some entries show "no package for this version" (`暂无此版本包`).
+- On an upgrade to 4.3.4, the upgrade list shows `暂无此版本包` (no package for this version) for several installed packages, and it is not clear which entries can be skipped and which still have to be downloaded.
 - Before an upgrade (for example from 4.2.4 to 4.3) some extension packages are not yet released, and self-uploaded plugins have no matching version.
 - `violet list` fails on 3.16.2, or after the upgrade from 3.16.x to 4.0.12 the package lookup still goes through `app.yaml`.
 - While upgrading DevOps to v3.20 following the DevOps v3 upgrade documentation, the `Alauda DevOps Nexus v3` and `Alauda DevOps Harbor v3` packages cannot be found.
@@ -41,6 +42,8 @@ By default the upgrade prompt lists every extension package version that is comp
 When new artifact versions were published, some artifact IDs changed: the names gained a `-` (`log-api`, `log-agent`), so the Alauda Customer Portal treats the new version as a different application and the old `apps.yaml` entry no longer matches. Both exist under scenario category `common ACP Extension`. The 4.0 names `logagent` and `logcenter` became `log-agent` and `log-center` in 4.3. `log-center` was missing from that category and has since been added.
 
 For an entry with "no package for this version", the portal cannot tell whether the component was removed in the target version or merged into the core package; confirm each entry by hand. For `logagent` and `logcenter` it is the rename above. For `harbor-operator` and `nexus-operator` on 4.3 it means DevOps v3 is not supported there; migrate to DevOps v4.
+
+On an upgrade to 4.3.4, the entries `keda`, `advanced-search`, `strimzi-kafka-operator-2x`, and `tekton-operator` are no longer supported in 4.3 and can be skipped. Kafka has to be upgraded to 3.x and DevOps has to be migrated to v4. The entries `logagent` and `logcenter` are the opposite case: the prompt reports Inheritance applications for them (Alauda Container Platform Log Collector and Alauda Container Platform Log Storage for Elasticsearch), and their packages are downloaded as the prompt indicates, not skipped.
 
 ### Cause 4: Some packages for the target version are not released yet, or have no platform version
 
@@ -100,7 +103,7 @@ For each entry the portal reports as missing:
 
 1. Search for the name with a `-` added (`log-api`, `log-agent`) and in scenario category `common ACP Extension`.
 2. Check that `log-center` is in your download set.
-3. For each "no package for this version" entry, confirm in the target version's release notes or with Alauda support whether the component was removed or merged into the core package. Drop it from the list only after that confirmation.
+3. For each "no package for this version" entry, confirm in the target version's release notes or with Alauda support whether the component was removed or merged into the core package. Drop it from the list only after that confirmation. On 4.3, `keda`, `advanced-search`, `strimzi-kafka-operator-2x`, and `tekton-operator` are no longer supported and can be dropped from the upgrade list; upgrade Kafka to 3.x and migrate DevOps to v4. Do not drop `logagent` or `logcenter`: they have Inheritance applications (Alauda Container Platform Log Collector and Alauda Container Platform Log Storage for Elasticsearch), and their packages are downloaded as the upgrade prompt indicates.
 
 Compare the final download set with the installed list:
 
