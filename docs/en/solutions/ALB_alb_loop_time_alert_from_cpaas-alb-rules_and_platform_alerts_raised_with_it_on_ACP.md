@@ -23,7 +23,7 @@ Related article: [ALB error-rate alert on a route or Ingress from cpaas-alb-rout
 
 `alb_loop_time` measures one loop of the ALB control plane, not business request latency. A loop fetches resources, generates the NGINX configuration, reloads it (including writing `nginx.conf` to disk) and updates rule status. A loop longer than 1 second is typically caused by a slow kube-apiserver request; slow disk on the node can also stretch the reload step. The alert is warning level (`alb_loop_time > 1000ms` for 30 seconds). A spike can occur on a node with very low CPU, memory and load, and the specific cause of a single spike is not always identifiable afterwards, especially when the ALB logs of that window were not kept.
 
-A single alert row that recovered within about 30 seconds after it appeared, with users able to reach the service and no ALB Pod restart, can be recorded and ignored. A row that stays up for minutes is not covered by that rule.
+A single alert row that recovered within about 30 seconds after it appeared, with users able to reach the service and no ALB Pod restart, can be recorded and ignored. A row that stays up for minutes is not covered by that rule. When `alb_loop_time` stays high, configuration delivery to the ALB may be backlogged or failing, and route changes then take effect late.
 
 ### Cause 2: Elasticsearch disk usage above 70% on one global node because a disk is mounted on the wrong path
 
@@ -39,7 +39,7 @@ Only one `global` node reports high Elasticsearch disk usage, and the other Elas
    kubectl get pods -n cpaas-system -o wide | grep -E 'alb2|alb'
    ```
 
-2. If the row fired once, recovered within about 30 seconds, users were not blocked and the ALB Pods did not restart, record it and leave the policy. The "about 30 seconds" is how fast the row cleared, not the `for 30 seconds` clause of the rule.
+2. If the row fired once, recovered within about 30 seconds, users were not blocked and the ALB Pods did not restart, record it and leave the policy. The "about 30 seconds" is how fast the row cleared, not the `for 30 seconds` clause of the rule. A single short spike like this is a fluctuation of one loop; raising the alert threshold lowers the number of alerts for such fluctuations but does not change what the metric measures, so a repeating alert is still judged from the configuration delivery, the reload state and the ALB log.
 
 3. If it repeats or stays up, save the `alb2` container log of every replica before the Pods roll, and check the API server latency and the disk latency of the node in the same window:
 
@@ -47,7 +47,15 @@ Only one `global` node reports high Elasticsearch disk usage, and the other Elas
    kubectl logs -n cpaas-system <alb-pod> -c alb2 --since=1h > /tmp/<alb-pod>-alb2.log
    ```
 
-Do not delete the ALB Pod to clear a single short spike.
+4. Search the saved log for the stage of the loop that took the time:
+
+   ```bash
+   grep -E 'reload:|reload timeout|generate conf|reload load balancer' /tmp/<alb-pod>-alb2.log | tail -n 50
+   ```
+
+   These lines show whether the loop spent the time fetching the resources, generating the NGINX configuration, or in a reload; a `reload timeout` line means the reload did not finish within its timeout.
+
+Do not delete the ALB Pod to clear a single short spike. Restarting or deleting the Pod before its log is saved also loses the lines of the alert window.
 
 ### Cause 2: Elasticsearch disk usage above 70% on one global node because a disk is mounted on the wrong path
 

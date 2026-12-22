@@ -14,6 +14,8 @@ A service is exposed through Envoy Gateway with an `HTTPRoute`. Short requests w
 
 The cut happens at the same elapsed time on every attempt, independent of the response size and of the client.
 
+A team that wants one timeout for all routes under a Gateway attaches a `BackendTrafficPolicy` to the Gateway, yet a route still ends at 15 seconds.
+
 ## Root Cause
 
 ### Cause 1: the HTTPRoute rule has no timeouts, so the default request timeout of about 15 seconds applies
@@ -26,6 +28,13 @@ The timeouts of an `HTTPRoute` rule are set in `spec.rules[].timeouts`:
 | `timeouts.backendRequest` | The maximum time for a single call from the gateway to the backend, from the start of the request to the end of the backend response. When it is set, it must not be larger than `timeouts.request`. |
 
 A rule created without the `timeouts` block (in the console, a route whose Timeout option was left at **Default**) uses the default. Any response that the backend has not finished within about 15 seconds is ended by the gateway, which the client sees as a disconnect after 15 seconds. Setting both timeouts on the rule to a value above the longest expected response time removes the cut.
+
+### Cause 2: a Route-level BackendTrafficPolicy replaces the Gateway-level one, or the route sets its own timeout
+
+One `BackendTrafficPolicy` whose `spec.targetRefs` names the `Gateway` sets `spec.settings.timeout.http.requestTimeout` for every `HTTPRoute` and `GRPCRoute` attached to that Gateway (all listeners, unless `sectionName` narrows it), so one policy is enough to change the timeout for a whole Gateway. It does not take effect on a route in two cases:
+
+- The `HTTPRoute` sets `spec.rules[].timeouts.request`. The timeout on the route takes precedence over the Gateway-level policy, so the route uses the value written there.
+- The route is attached to its own `BackendTrafficPolicy`. That policy replaces the Gateway-level policy in full instead of merging with it, so the route falls back to the default 15 seconds unless its own policy also sets `requestTimeout`.
 
 ## Resolution
 
@@ -68,6 +77,41 @@ A rule created without the `timeouts` block (in the console, a route whose Timeo
 
 If a `BackendTrafficPolicy` is attached to the route or its Gateway, its `spec.settings.timeout.http.requestTimeout` is another request timeout on the path (default 15 seconds). Check it as well, and make sure it is not shorter than the value set on the route.
 
+### Cause 2: a Route-level BackendTrafficPolicy replaces the Gateway-level one, or the route sets its own timeout
+
+1. Read the policies that attach to the Gateway and to the route, and the route's own timeouts:
+
+   ```bash
+   kubectl get backendtrafficpolicy -A
+   kubectl get backendtrafficpolicy -n <gateway-namespace> <policy-name> -o jsonpath='{.spec.targetRefs}{"\n"}{.spec.settings.timeout}{"\n"}'
+   kubectl get httproute -n <namespace> <route-name> -o jsonpath='{range .spec.rules[*]}{.timeouts}{"\n"}{end}'
+   ```
+
+2. Create one `BackendTrafficPolicy` that targets the Gateway. The policy must be in the same namespace as the Gateway; leave `sectionName` out to cover all listeners:
+
+   ```yaml
+   apiVersion: gateway.envoyproxy.io/v1alpha1
+   kind: BackendTrafficPolicy
+   metadata:
+     name: global-timeout
+     namespace: <gateway-namespace>
+   spec:
+     targetRefs:
+       - group: gateway.networking.k8s.io
+         kind: Gateway
+         name: <gateway-name>
+     settings:
+       timeout:
+         http:
+           requestTimeout: 30s
+   ```
+
+   > **Warning:** A policy on the Gateway changes the request timeout of every `HTTPRoute` and `GRPCRoute` under it, and a value shorter than a backend needs cuts those requests. Precondition: step 1 was read and the value is longer than the longest expected response. Rollback: `kubectl delete backendtrafficpolicy -n <gateway-namespace> global-timeout`.
+
+3. For every route that is attached to its own `BackendTrafficPolicy`, set the same `requestTimeout` in that policy, or remove the route-level policy if the Gateway value should apply to it. For an `HTTPRoute` that sets `rules[].timeouts.request`, change that value to the intended timeout, because it wins over the Gateway policy.
+
+4. Repeat the long request through the gateway; it must now end at the new limit instead of at 15 seconds.
+
 ## Diagnostic Steps
 
 1. Time the request through the gateway and compare it with a request that bypasses the gateway:
@@ -93,3 +137,12 @@ If a `BackendTrafficPolicy` is attached to the route or its Gateway, its `spec.s
    A `BackendTrafficPolicy` that targets the route or its Gateway with a short `requestTimeout` cuts requests in the same way; raise it there.
 
 4. If the cut happens at a different, fixed time (for example 60 or 120 seconds) and the route already sets timeouts above it, the limit is in another hop in front of the gateway, such as an external load balancer; check that device's idle or request timeouts.
+
+5. A Gateway-level `BackendTrafficPolicy` exists and the route still ends at 15 seconds (Cause 2): check whether the route carries its own `BackendTrafficPolicy` or sets `rules[].timeouts.request`:
+
+   ```bash
+   kubectl get backendtrafficpolicy -A -o custom-columns='NS:.metadata.namespace,NAME:.metadata.name,TARGETS:.spec.targetRefs[*].kind,TIMEOUT:.spec.settings.timeout.http.requestTimeout'
+   kubectl get httproute -n <namespace> <route-name> -o jsonpath='{range .spec.rules[*]}{.timeouts}{"\n"}{end}'
+   ```
+
+   A route-level policy for the route, or a `request` timeout on the route rule, is this cause.

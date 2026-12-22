@@ -24,6 +24,7 @@ These problems concern the Alauda build of Ingress NGINX Controller, deployed by
 - Saving an Ingress fails on ACP 4.0 when the Higress gateway is used.
 - A GitLab Ingress with a `configuration-snippet` is rejected with `failed calling webhook "inject-label.cpaas.io": webhook returned response.patchType but not response.patch`.
 - A gray-release (traffic-split) Ingress that repeats the host and path of the primary Ingress is rejected by the admission webhook of the platform component `metis`.
+- Any other Ingress that intentionally repeats the host and path of an existing Ingress, for example a `-fallback` Ingress next to the primary one, is rejected with `admission webhook "check-ingress.cpaas.io" denied the request: ingress <namespace>/<ingress> conflict with ingress <namespace>/<other-ingress>`. There is no setting to allow this for one namespace or project.
 
 ## Root Cause
 
@@ -75,7 +76,9 @@ Newer Ingress NGINX versions disable snippet annotations by default. A Helm-depl
 
 ### Cause 9: a gray-release Ingress with the same host and path as the primary Ingress is rejected by metis
 
-The `check-ingress` webhook of `metis` enforces a duplicate host and path check on Ingress resources. A gray-release Ingress (one that carries the ingress-nginx gray-release annotations, for example routing requests with the header `runenv: gray-ack` to the new version) shares host and path with the primary Ingress by design, so the check rejects it.
+The `check-ingress` webhook of `metis` enforces a duplicate host and path check on Ingress resources. A gray-release Ingress (one that carries the ingress-nginx gray-release annotations, for example routing requests with the header `runenv: gray-ack` to the new version) shares host and path with the primary Ingress by design, so the check rejects it. The same happens to any Ingress whose host and path repeat another Ingress on purpose, such as a fallback Ingress.
+
+The check has only a global switch. There is no parameter to allow a namespace or a project, and no parameter to relax the conflict rule; `check-ingress` is either enabled for the whole cluster or listed in `--disable-webhook`. Removing the webhook from the `MutatingWebhookConfiguration` object directly does not last, because the platform restores it; the `--disable-webhook` argument on the `metis` Deployment is the setting that persists.
 
 From ACP 4.3, the `metis` Deployment carries `--disable-webhook=check-ingress` automatically.
 
@@ -195,7 +198,14 @@ args:
   - --disable-webhook=check-ingress
 ```
 
-Then create or save the Ingress again. After an upgrade, read the arguments again to confirm the setting.
+Then create or save the Ingress again. Confirm the setting in the Deployment and in the webhook configurations:
+
+```bash
+kubectl -n cpaas-system get deploy metis -o yaml | grep -A3 disable-webhook
+kubectl get mutatingwebhookconfigurations | grep -i metis
+```
+
+After an upgrade, read the arguments again to confirm the setting.
 
 ## Diagnostic Steps
 
