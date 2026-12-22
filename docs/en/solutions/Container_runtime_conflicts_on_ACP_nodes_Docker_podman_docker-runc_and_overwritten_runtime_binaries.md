@@ -21,6 +21,7 @@ A node that is being added, or that is already in the cluster, has a container r
 - The CRI version changed by itself after a reboot.
 - A deployment or node add fails because of conflicting packages or reports a `runc` error.
 - On a cluster created by TKE, a new node stays at `EnsureNodeReady` with cgroup errors in the network plugin events.
+- `/usr/bin/runc` alone was replaced on a node while the other runtime binaries still match a healthy node. `ovs-ovn` on that node keeps restarting: its events show `Readiness probe failed: Open_vSwitch` and `Liveness probe failed: Open_vSwitch`, the container log reports `Pidfile for ovn-controller (/var/run/openvswitch/ovn-controller.pid) is stale`, and `ovn-controller` exits with `pthread_create failed (Operation not permitted)`. Pipeline steps that run on the node fail with `couldn't get current server API group list: the server has asked for the client to provide credentials` and `error: You must be logged in to the server (the server has asked for the client to provide credentials)` (Cause 6).
 
 The platform installs its own containerd (or Docker with `cri-docker` on Docker clusters), `runc`, `crictl`, `kubelet`, and `kubectl` in `/usr/bin` and expects exactly those versions. Installing Docker or podman from the OS repositories, an OS upgrade, or packages preinstalled in the machine image replace or remove them. The files involved on a containerd node are `containerd`, `containerd-shim`, `containerd-shim-runc-v1`, `containerd-shim-runc-v2`, `ctr`, `ctd-decoder`, `crictl`, `critest`, `containerd-stress`, `runc`, `kubelet`, and `kubectl` in `/usr/bin`, plus `/etc/containerd/config.toml` and the containerd unit file. Same-named copies in `/usr/local/bin` are found first on `PATH`.
 
@@ -63,6 +64,10 @@ The new node shows `Container Runtime Version: containerd://1.6.28-4` and the ev
 ```text
 Failed to create pod sandbox: rpc error: code = Unknown desc = failed to create containerd task: failed to create shim task: OCI runtime create failed: runc create failed: expected cgroupsPath to be of format "slice:prefix:name" for systemd cgroups, got "/kubepods/burstable/pod.../..." instead: unknown
 ```
+
+### Cause 6: /usr/bin/runc alone was replaced
+
+If `/usr/bin/runc` on a node comes from another version or package while `containerd`, the shims, `ctr`, `crictl`, `kubelet` and `kubectl` still match a healthy node, containers on that node do not run properly. `ovn-controller` on the node exits with `pthread_create failed (Operation not permitted)`, so `ovs-ovn` fails its `Open_vSwitch` readiness and liveness probes and restarts in a loop. Pipeline steps that run on the node then fail because they cannot use the cluster credentials. `runc -v` and `md5sum /usr/bin/runc` differ from a healthy node of the same OS, architecture and platform version (for example `spec: 1.0.1-dev` against `runc version 1.1.14`), while the other runtime binaries match. Restoring `/usr/bin/runc` from the healthy node ends the restart loop.
 
 ## Resolution
 
@@ -224,6 +229,44 @@ kubectl annotate cls <cluster-name> --overwrite \
   cpaas.io/container-runtime='docker://<docker-version>'
 ```
 
+### Cause 6: /usr/bin/runc alone was replaced
+
+1. Compare `runc` and the other runtime binaries with a healthy node of the same OS and platform version:
+
+   ```bash
+   runc -v
+   md5sum /usr/bin/runc /usr/bin/containerd /usr/bin/containerd-shim-runc-v2 /usr/bin/ctr /usr/bin/crictl /usr/bin/kubelet /usr/bin/kubectl
+   ```
+
+   A different `runc -v` or `md5sum /usr/bin/runc` while the other binaries match confirms this cause. On the affected node, `ovs-ovn` events show the `Open_vSwitch` probe failures and the container log reports `pthread_create failed (Operation not permitted)`.
+
+2. Back up `/usr/bin/runc` and replace it with the healthy node's binary.
+
+   > **Warning:** Replacing `runc` affects every container created on the node. Stop kubelet and containerd first, because a busy file cannot be overwritten. Running containers keep running under `containerd-shim` with the default `KillMode=process`, but no container can be created, started or stopped and no image can be pulled until both are started again. Precondition: `md5sum /usr/bin/runc` or `runc -v` differs from a healthy node of the same OS and architecture, the other runtime binaries match, and `ovn-controller` logs `pthread_create failed (Operation not permitted)`. Rollback: copy `/root/runtime-bin-backup/runc` back to `/usr/bin/runc` and start containerd and kubelet again.
+
+   ```bash
+   # on the affected node
+   sudo mkdir -p /root/runtime-bin-backup
+   sudo cp -a /usr/bin/runc /root/runtime-bin-backup/runc
+   sudo systemctl stop kubelet
+   sudo systemctl stop containerd
+   # on the healthy node
+   scp -P <ssh-port> /usr/bin/runc root@<affected-node>:/usr/bin/runc
+   # on the affected node
+   sudo systemctl start containerd kubelet
+   ```
+
+3. Confirm that the node's OVN Pods stop restarting and the node is Ready:
+
+   ```bash
+   systemctl is-active containerd kubelet
+   kubectl get node <node-name>
+   kubectl -n kube-system get pod -o wide | grep <node-name>
+   kubectl -n kube-system describe pod <ovs-ovn-pod> | grep -E 'Readiness|Liveness|BackOff'
+   ```
+
+   `ovs-ovn` becomes Ready without further `BackOff` events and pipeline steps on the node run again.
+
 ## Diagnostic Steps
 
 On the affected node and on a healthy node of the same OS and version:
@@ -231,9 +274,11 @@ On the affected node and on a healthy node of the same OS and version:
 ```bash
 rpm -qa | grep -i -E 'docker|containerd|runc|podman' || dpkg -l | grep -i -E 'docker|containerd|runc|podman'
 for b in runc containerd ctr crictl kubelet kubectl; do printf '%s ' "$b"; md5sum /usr/bin/$b | cut -d' ' -f1; done
+runc -v
 which -a runc containerd
 systemctl is-enabled containerd kubelet docker 2>/dev/null
 journalctl -u containerd -u kubelet -n 50 --no-pager
+kubectl -n kube-system get pod -o wide | grep ovs-ovn
 ```
 
 - A Docker package on a containerd node: Cause 1. Whether containerd is still active and the checksums match decides which branch.
@@ -241,6 +286,7 @@ journalctl -u containerd -u kubelet -n 50 --no-pager
 - A Docker-runtime cluster whose node reports `docker://Unknown` after a reboot: Cause 3.
 - A host that is not yet in a cluster with `docker-runc`, `podman`, or `containernetworking-plugins` installed, or a `runc` error on add: Cause 4.
 - A new node on a Docker cluster that comes up with `containerd://` and the `cgroupsPath` error: Cause 5.
+- `runc -v` or `md5sum /usr/bin/runc` differs from a healthy node while the other binaries match, and `ovn-controller` logs `pthread_create failed (Operation not permitted)`: Cause 6.
 
 A node that is `NotReady` after a reboot only because the runtime and kubelet were not enabled at boot is simpler: start and enable them.
 

@@ -18,6 +18,7 @@ ProductsVersion:
 - etcd DB SIZE stays above about 1 GB after compaction, close to the default 2 GiB quota, and the key count is large (for example tens of thousands of ReplicaSets).
 - A workload creates and deletes many Pods in bursts; during a load test etcd returns `Error from server : etcdserver: mvcc:database space exceeded` after about 1,000 Pods, every Pod create and delete fails, and deleted Pods stay in `Terminated`.
 - kube-apiserver (for example on a standby `global` cluster) restarts again and again, its log shows `etcdserver: leader changed`, and every member's database is over 2 GB.
+- Importing a platform license fails with `许可证无效` (license invalid), and the API call behind it returns HTTP 500 with `"message": "etcdserver: mvcc: database space exceeded"`.
 
 On ACP, etcd runs as static Pods `etcd-<node-name>` in `kube-system` (label `component=etcd`). The manifest is `/etc/kubernetes/manifests/etcd.yaml` and the data directory is `/var/lib/etcd`.
 
@@ -29,7 +30,7 @@ Related articles: "etcd reports database space exceeded, or compaction frees onl
 
 `endpoint status` shows DB SIZE around 1.9 GB on every member, and a prefix count shows a large live set (for example 52126 replicasets, 14579 services, 12352 secrets, 9761 pods, 7522 configmaps, 7262 deployments). Compaction drops the file to about 1.2 GB, which is still a capacity risk next to the default 2 GiB quota. A ten-minute watch shows `/registry/minions/` and `/registry/leases/` as the most frequently changing keys, so no single client loop is the source.
 
-ReplicaSets often dominate: about 5000 Deployments with 5 to 10 kept revisions each produce tens of thousands of ReplicaSets, because old ReplicaSets are kept up to the Deployment's `spec.revisionHistoryLimit` (Kubernetes default 10). Other large prefixes can be `rolebindings`, `aquasecurity.github.io` objects, `cert-manager.io`, and `events`.
+ReplicaSets often dominate: about 5000 Deployments with 5 to 10 kept revisions each produce tens of thousands of ReplicaSets, because old ReplicaSets are kept up to the Deployment's `spec.revisionHistoryLimit` (Kubernetes default 10). Other large prefixes can be `rolebindings`, `aquasecurity.github.io` objects, `cert-manager.io`, and `events`. A single custom resource type can dominate as well: a group such as `service.alauda.io` can hold a very large number of `tenants.service.alauda.io` objects (for example about 141000 keys, far above the next groups at about 22000). Resources left behind by a custom component or a load test that are no longer needed can be deleted once writes work again.
 
 kube-apiserver compacts etcd about every 5 minutes. If kube-apiserver has been restarting continuously, that compaction does not run and revisions accumulate.
 
@@ -94,6 +95,18 @@ After the Pod is recreated, its arguments must contain `--quota-backend-bytes=85
 kubectl -n kube-system get pod etcd-<node-name> -o yaml | grep quota-backend-bytes
 ```
 
+To reduce a dominating custom resource prefix, list the objects of that type and delete only the ones that are not needed, for example objects left behind by a custom component or a load test:
+
+> **Warning:** Deleting the objects removes them permanently, and a controller that owns them may recreate them. Precondition: the prefix count shows that one custom resource type dominates, the owner confirms that the objects are not needed, and writes work again (the quota has been raised or the `NOSPACE` alarm has been cleared). Save the objects first; rollback is to recreate them from the saved YAML.
+
+```bash
+etcdctl_on <healthy-node> get /registry/service.alauda.io/ --prefix --keys-only | head -20
+kubectl get tenants.service.alauda.io -A -o yaml > /tmp/tenants-backup.yaml
+kubectl -n <namespace> delete tenants.service.alauda.io <name>
+```
+
+Count the keys by prefix again after the delete.
+
 To reduce the number of ReplicaSets, lower `spec.revisionHistoryLimit` on Deployments that do not need many rollback revisions.
 
 ### Cause 2: Pod create and delete bursts fill the quota
@@ -128,7 +141,7 @@ etcdctl_on <healthy-node> endpoint status -w table
 etcdctl_on <healthy-node> alarm list
 ```
 
-- A large live prefix count, usually `replicasets`: Cause 1.
+- A large live prefix count, usually `replicasets`, or a single dominating custom resource type such as `tenants.service.alauda.io` under `service.alauda.io`: Cause 1.
 - A load test that creates and deletes Pods until `database space exceeded`, with a multi-gigabyte file over a few thousand keys: Cause 2.
 - Every member above 2 GB while kube-apiserver restarts on `leader changed`: Cause 3.
 - `NOSPACE` without one of these patterns, or a DB SIZE that barely moved after compaction: see the related article.
