@@ -1280,6 +1280,72 @@ spec:
                 'Value #P99': P99
                 'Value #qps': QPS
         type: table
+      - fieldConfig:
+          defaults:
+            custom:
+              drawStyle: line
+              thresholdsStyle:
+                mode: 'off'
+            thresholds:
+              mode: absolute
+              steps:
+              - color: '#007AF5'
+          overrides: []
+        gridPos:
+          h: 7
+          id: tcp-tls-active-connections
+          w: 12
+          x: 0
+          "y": 41
+        id: tcp-tls-active-connections
+        options:
+          legend:
+            calcs:
+            - latest
+            placement: bottom
+            showLegend: true
+          tooltip:
+            mode: multi
+            sort: desc
+        targets:
+        - expr: sum by (namespace, pod, envoy_cluster_name) (envoy_cluster_upstream_cx_active{gateway_namespace="$gateway_ns",gateway="$gateway_name",envoy_cluster_name=~"(tcproute|tlsroute)/.*",envoy_cluster_name=~"$tcp_tls_route"})
+          legendFormat: '{{.namespace}}/{{.pod}} - {{.envoy_cluster_name}}'
+          refId: A
+        title: TCP/TLS Upstream Active Connections by Pod
+        type: timeseries
+      - fieldConfig:
+          defaults:
+            custom:
+              drawStyle: line
+              thresholdsStyle:
+                mode: 'off'
+            thresholds:
+              mode: absolute
+              steps:
+              - color: '#007AF5'
+          overrides: []
+        gridPos:
+          h: 7
+          id: tcp-tls-connection-overflows
+          w: 12
+          x: 12
+          "y": 41
+        id: tcp-tls-connection-overflows
+        options:
+          legend:
+            calcs:
+            - latest
+            placement: bottom
+            showLegend: true
+          tooltip:
+            mode: multi
+            sort: desc
+        targets:
+        - expr: sum by (namespace, pod, envoy_cluster_name) (increase(envoy_cluster_upstream_cx_overflow{gateway_namespace="$gateway_ns",gateway="$gateway_name",envoy_cluster_name=~"(tcproute|tlsroute)/.*",envoy_cluster_name=~"$tcp_tls_route"}[5m]))
+          legendFormat: '{{.namespace}}/{{.pod}} - {{.envoy_cluster_name}}'
+          refId: A
+        title: TCP/TLS Upstream Connection Overflows (5m) by Pod
+        type: timeseries
     tags: []
     templating:
       list:
@@ -1326,6 +1392,21 @@ spec:
             query: label_values(envoy_cluster_upstream_rq_total{gateway_namespace="$gateway_ns",gateway="$gateway_name",envoy_cluster_name=~"httproute.*"},envoy_cluster_name)
             refId: StandardVariableQuery
           regex: ""
+          sort: 1
+          type: query
+        - allValue: ".*"
+          current: {}
+          definition: label_values(envoy_cluster_upstream_cx_active{gateway_namespace="$gateway_ns",gateway="$gateway_name",envoy_cluster_name=~"(tcproute|tlsroute)/.*"},envoy_cluster_name)
+          hide: 0
+          includeAll: true
+          label: TCP/TLS Route
+          multi: true
+          name: tcp_tls_route
+          options: []
+          query:
+            query: label_values(envoy_cluster_upstream_cx_active{gateway_namespace="$gateway_ns",gateway="$gateway_name",envoy_cluster_name=~"(tcproute|tlsroute)/.*"},envoy_cluster_name)
+            refId: StandardVariableQuery
+          regex: ''
           sort: 1
           type: query
     time:
@@ -1421,6 +1502,8 @@ From **Platform Management**, go to **Operations Center** > **Monitor** > **Dash
 
 - `EnvoyGateway AdminSpace Control Panel Dashboard`
 - `EnvoyGateway AdminSpace Data Panel Dashboard`
+
+In the data plane dashboard, select a Gateway namespace and Gateway, then use **TCP/TLS Route** to filter the two connection charts. **TCP/TLS Upstream Active Connections by Pod** shows open upstream connections. **TCP/TLS Upstream Connection Overflows (5m) by Pod** shows the increase in the overflow counter over the previous five minutes. Each series identifies the proxy Pod and upstream cluster. If the route or series is missing, check that ACP is scraping the proxy and that the route has received traffic.
 
 ## Deploy Perses dashboards
 
@@ -2155,6 +2238,18 @@ spec:
           width: 24
           x: 0
           'y': 33
+        - content:
+            $ref: '#/spec/panels/tcp-tls-active-connections'
+          height: 7
+          width: 12
+          x: 0
+          "y": 41
+        - content:
+            $ref: '#/spec/panels/tcp-tls-connection-overflows'
+          height: 7
+          width: 12
+          x: 12
+          "y": 41
     panels:
       '0':
         kind: Panel
@@ -2651,6 +2746,48 @@ spec:
                 spec:
                   legendFormat: '{{gateway_namespace}}/{{gateway}} p50'
                   query: histogram_quantile(0.5, sum by(le,gateway_namespace,gateway) (rate(envoy_http_downstream_rq_time_bucket{gateway_namespace="$gateway_ns",gateway="$gateway_name"}[2m])))
+      tcp-tls-active-connections:
+        kind: Panel
+        spec:
+          display:
+            name: TCP/TLS Upstream Active Connections by Pod
+          plugin:
+            kind: TimeSeriesChart
+            spec:
+              visual:
+                display: line
+              yAxis:
+                format:
+                  unit: decimal
+          queries:
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: ACPCourierQuery
+                spec:
+                  legendFormat: '{{namespace}}/{{pod}} - {{envoy_cluster_name}}'
+                  query: sum by (namespace, pod, envoy_cluster_name) (envoy_cluster_upstream_cx_active{gateway_namespace="$gateway_ns",gateway="$gateway_name",envoy_cluster_name=~"(tcproute|tlsroute)/.*",envoy_cluster_name=~"$tcp_tls_route"})
+      tcp-tls-connection-overflows:
+        kind: Panel
+        spec:
+          display:
+            name: TCP/TLS Upstream Connection Overflows (5m) by Pod
+          plugin:
+            kind: TimeSeriesChart
+            spec:
+              visual:
+                display: line
+              yAxis:
+                format:
+                  unit: decimal
+          queries:
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: ACPCourierQuery
+                spec:
+                  legendFormat: '{{namespace}}/{{pod}} - {{envoy_cluster_name}}'
+                  query: sum by (namespace, pod, envoy_cluster_name) (increase(envoy_cluster_upstream_cx_overflow{gateway_namespace="$gateway_ns",gateway="$gateway_name",envoy_cluster_name=~"(tcproute|tlsroute)/.*",envoy_cluster_name=~"$tcp_tls_route"}[5m]))
     variables:
     - kind: ListVariable
       spec:
@@ -2698,6 +2835,22 @@ spec:
             matchers:
             - envoy_cluster_upstream_rq_total{gateway_namespace="$gateway_ns",gateway="$gateway_name",envoy_cluster_name=~"httproute.*"}
         sort: alphabetical-asc
+    - kind: ListVariable
+      spec:
+        allowAllValue: true
+        allowMultiple: true
+        customAllValue: .*
+        display:
+          hidden: false
+          name: TCP/TLS Route
+        name: tcp_tls_route
+        plugin:
+          kind: ACPCourierVariable
+          spec:
+            labelName: envoy_cluster_name
+            matchers:
+            - envoy_cluster_upstream_cx_active{gateway_namespace="$gateway_ns",gateway="$gateway_name",envoy_cluster_name=~"(tcproute|tlsroute)/.*"}
+        sort: alphabetical-asc
 ```
 
 ### Step 3: Apply the Perses dashboard manifest
@@ -2715,6 +2868,8 @@ kubectl get persesdashboards.perses.dev -n cpaas-system \
 ```
 
 In **Platform Management**, go to **Operations Center** > **Monitor** > **Dashboards (Perses)** and select the target cluster. Open the two dashboards in the `container-platform` folder. Ensure monitoring is scraping the control plane and proxy PodMonitors or the equivalent scrape configuration. In the control plane dashboard, select a namespace and check reconciliation and resource apply metrics. In the data plane dashboard, change the Gateway namespace and Gateway, verify that the Route choices update, and check request rate, latency, and endpoint health.
+
+In the data plane dashboard, select a Gateway namespace and Gateway, then use **TCP/TLS Route** to filter the two connection charts. **TCP/TLS Upstream Active Connections by Pod** shows open upstream connections. **TCP/TLS Upstream Connection Overflows (5m) by Pod** shows the increase in the overflow counter over the previous five minutes. Each series identifies the proxy Pod and upstream cluster. If the route or series is missing, check that ACP is scraping the proxy and that the route has received traffic.
 
 To remove the Perses dashboards, run `kubectl delete -f envoy-gateway-perses-dashboards.yaml`.
 
