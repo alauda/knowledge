@@ -23,26 +23,27 @@ To move a Redis Cluster pod onto another node, delete its PVC together with the 
 Deleting a pod's PVC wipes that pod's local copy of the shard. Every shard you migrate must have at least one synced replica (`spec.replicas.cluster.slave >= 1`), and you must fail a primary over to its replica **before** deleting its PVC. Never delete the PVC of a pod whose current role is `master`, and do not run this procedure on a zero-replica cluster.
 :::
 
-## Prerequisites
+## Prerequisites {#prerequisites}
 
 The examples below evacuate `node-0` (`192.168.10.10`) onto a replacement node `node-3` for instance `mycluster` in namespace `demo` (3 shards, 1 replica per shard, with `node-1` at `192.168.10.11` and `node-2` at `192.168.10.12` remaining in service).
 
 ### Capacity and anti-affinity
 
-Confirm `node-3` is `Ready` and has enough free TopoLVM volume-group capacity (reported in bytes on the node annotation) for the PVCs you plan to move:
+Confirm `node-3` is `Ready` and has enough free TopoLVM volume-group capacity (reported in bytes; replace `00default` if your StorageClass uses a non-default `topolvm.cybozu.com/device-class`) for the PVCs you plan to move:
 
 ```bash
 kubectl get nodes -o custom-columns='NODE:.metadata.name,READY:.status.conditions[?(@.type=="Ready")].status,TOPOLVM_FREE:.metadata.annotations.capacity\.topolvm\.cybozu\.com/00default'
 ```
 
-Check `spec.affinityPolicy` on the `Redis` resource. Instances created from the web console default to `AntiAffinity`; manifests that omit `spec.affinityPolicy` default to `SoftAntiAffinity`:
+Check `spec.affinityPolicy` on the `Redis` resource and the effective `podAntiAffinity` on a running pod (`spec.affinity` overrides `spec.affinityPolicy` when set directly). Instances created from the web console default to `AntiAffinity`; manifests that omit both fields default to `SoftAntiAffinity`:
 
 ```bash
 kubectl -n demo get redis mycluster -o jsonpath='{.spec.affinityPolicy}{"\n"}'
+kubectl -n demo get pod drc-mycluster-0-0 -o jsonpath='{.spec.affinity.podAntiAffinity}{"\n"}'
 ```
 
-- `AntiAffinity` enforces hard anti-affinity across the entire instance; `node-3` cannot already run any `drc-mycluster-*` pod, and evacuating a node holding two pods requires two spare nodes (or relaxing `spec.affinityPolicy` first).
-- `AntiAffinityInSharding` enforces hard anti-affinity within each shard (`drc-mycluster-<shard>-*`); `node-3` cannot already host the peer pod from the same shard.
+- `AntiAffinity` enforces hard anti-affinity across the entire instance (at most one `drc-mycluster-*` pod per node), so `node-3` cannot already run any `drc-mycluster-*` pod. Changing `spec.affinityPolicy` triggers a rolling restart across all shards.
+- `AntiAffinityInSharding` enforces hard anti-affinity within each shard (`drc-mycluster-<shard>-*`); `node-3` cannot already host a peer pod from the same shard.
 - `SoftAntiAffinity` uses `preferredDuringSchedulingIgnoredDuringExecution`, so pods can land on any uncordoned node with storage space. Avoid placing a shard's primary and its only replica on the same node.
 
 ### Pod placement and cluster health
@@ -57,7 +58,7 @@ kubectl -n demo get redis mycluster \
   -o jsonpath='{range .status.clusterNodes[*]}{.podName}{"\t"}{.role}{"\t"}{.ip}{"\t"}{.nodeName}{"\t"}{.slots}{"\n"}{end}'
 ```
 
-Sample output where `node-0` (`192.168.10.10`) hosts one primary (`drc-mycluster-0-0`) and one replica (`drc-mycluster-2-1`), assuming `AntiAffinityInSharding` or `SoftAntiAffinity` allows both shards to place a pod on `node-3`:
+Sample output where `node-0` (`192.168.10.10`) hosts one primary (`drc-mycluster-0-0`) and one replica (`drc-mycluster-2-1`), under `AntiAffinityInSharding` or `SoftAntiAffinity`:
 
 ```text
 drc-mycluster-0-0   Master   10.244.2.44   192.168.10.10   ["0-5461"]
@@ -77,7 +78,19 @@ kubectl -n demo exec drc-mycluster-0-0 -c redis -- \
 
 Stop and resolve any open slots or `fail` nodes first if the check does not end with `[OK] All 16384 slots covered.`
 
-If `spec.enableTLS` is `true`, `redis-server` listens with mutual TLS on port `6379` (`--port 0 --tls-port 6379`) and deletes its temporary plaintext certificates in `/tmp` after startup. To run `redis-cli` inside the container on a TLS-enabled cluster, write `ca.crt`, `tls.crt`, and `tls.key` from `$TLS_SECRET_NAME` via `/opt/redis-tools helper get-secret --name "$TLS_SECRET_NAME" --key <key>` to temporary files, pass `--tls --cacert ... --cert ... --key ...`, and delete those files when finished.
+If `spec.enableTLS` is `true`, `redis-server` requires mutual TLS on port `6379` (`--port 0 --tls-port 6379`) and deletes its temporary plaintext certificates after startup, while `/tmp/ca.crt`, `/tmp/tls.crt`, and `/tmp/tls.key` hold encrypted copies used by the operator's health checks. Do not overwrite or delete those files; extract plaintext certificates to distinct `/tmp/cli-*` paths inside `sh -c` and remove `/tmp/cli-*` afterwards:
+
+```bash
+kubectl -n demo exec drc-mycluster-0-0 -c redis -- sh -c '
+  for k in ca.crt tls.crt tls.key; do
+    /opt/redis-tools helper get-secret --name "$TLS_SECRET_NAME" --key "$k" > "/tmp/cli-$k"
+  done
+  REDISCLI_AUTH="<password>" redis-cli --tls \
+    --cacert /tmp/cli-ca.crt --cert /tmp/cli-tls.crt --key /tmp/cli-tls.key \
+    --cluster check 127.0.0.1:6379
+  rm -f /tmp/cli-ca.crt /tmp/cli-tls.crt /tmp/cli-tls.key
+'
+```
 
 ## Procedure
 
@@ -107,13 +120,16 @@ kubectl -n demo delete pvc redis-data-drc-mycluster-2-1 --wait=false
 kubectl -n demo delete pod drc-mycluster-2-1
 ```
 
-Wait until the scheduler binds the replacement pod to `node-3`, then uncordon `node-1` and `node-2` right away so other workloads in the cluster are not blocked while Redis syncs. Leave `node-0` cordoned:
+Wait up to 60 seconds for the scheduler to bind the replacement pod to `node-3`, then uncordon `node-1` and `node-2` right away so other workloads are not blocked while Redis syncs (if the pod stays `Pending`, check `kubectl -n demo describe pod drc-mycluster-2-1` and uncordon `node-1` and `node-2` once resolved). Leave `node-0` cordoned:
 
 ```bash
-until [ "$(kubectl -n demo get pod drc-mycluster-2-1 -o jsonpath='{.spec.nodeName}' 2>/dev/null)" = "node-3" ]; do
+for i in $(seq 1 30); do
+  [ "$(kubectl -n demo get pod drc-mycluster-2-1 -o jsonpath='{.spec.nodeName}' 2>/dev/null)" = "node-3" ] && break
   sleep 2
 done
-kubectl uncordon node-1 node-2
+[ "$(kubectl -n demo get pod drc-mycluster-2-1 -o jsonpath='{.spec.nodeName}' 2>/dev/null)" = "node-3" ] \
+  && kubectl uncordon node-1 node-2 \
+  || echo "drc-mycluster-2-1 not yet scheduled on node-3; inspect 'describe pod' and uncordon node-1 node-2"
 kubectl -n demo get pod drc-mycluster-2-1 -o wide
 kubectl -n demo get pvc redis-data-drc-mycluster-2-1
 ```
@@ -153,7 +169,7 @@ kubectl -n demo exec drc-mycluster-0-1 -c redis -- \
   env REDISCLI_AUTH='<password>' redis-cli CLUSTER FAILOVER
 ```
 
-Confirm `drc-mycluster-0-0` has stepped down to `slave`:
+`CLUSTER FAILOVER` is asynchronous. Wait a few seconds and confirm `drc-mycluster-0-0` has stepped down to `slave` (do not proceed while the first line still reads `master`):
 
 ```bash
 kubectl -n demo exec drc-mycluster-0-0 -c redis -- \
@@ -170,13 +186,16 @@ kubectl -n demo delete pvc redis-data-drc-mycluster-0-0 --wait=false
 kubectl -n demo delete pod drc-mycluster-0-0
 ```
 
-Wait until `drc-mycluster-0-0` is bound to `node-3`, uncordon `node-1` and `node-2` (and `node-0` if it is returning to service rather than being retired), and confirm `drc-mycluster-0-0` finishes syncing from `drc-mycluster-0-1` (re-run `kubectl wait` if a large RDB transfer exceeds 180 seconds):
+Wait for `drc-mycluster-0-0` to bind to `node-3`, uncordon `node-1` and `node-2` (and `node-0` if it is returning to service rather than being retired), and confirm `drc-mycluster-0-0` finishes syncing from `drc-mycluster-0-1` (re-run `kubectl wait` if a large RDB transfer exceeds 180 seconds):
 
 ```bash
-until [ "$(kubectl -n demo get pod drc-mycluster-0-0 -o jsonpath='{.spec.nodeName}' 2>/dev/null)" = "node-3" ]; do
+for i in $(seq 1 30); do
+  [ "$(kubectl -n demo get pod drc-mycluster-0-0 -o jsonpath='{.spec.nodeName}' 2>/dev/null)" = "node-3" ] && break
   sleep 2
 done
-kubectl uncordon node-1 node-2
+[ "$(kubectl -n demo get pod drc-mycluster-0-0 -o jsonpath='{.spec.nodeName}' 2>/dev/null)" = "node-3" ] \
+  && kubectl uncordon node-1 node-2 \
+  || echo "drc-mycluster-0-0 not yet scheduled on node-3; inspect 'describe pod' and uncordon node-1 node-2"
 kubectl -n demo wait pod/drc-mycluster-0-0 --for=condition=Ready --timeout=180s
 kubectl -n demo exec drc-mycluster-0-0 -c redis -- \
   env REDISCLI_AUTH='<password>' redis-cli INFO replication | \
@@ -200,10 +219,10 @@ kubectl -n demo exec drc-mycluster-0-1 -c redis -- \
 
 ## Troubleshooting
 
-- **Recreated pod stays `Pending`**: Check `kubectl -n demo describe pod <pod>`. Either `node-3` lacks TopoLVM space in the StorageClass's device class, a hard `affinityPolicy` (`AntiAffinityInSharding` or `AntiAffinity`) blocks co-location with a pod already on `node-3`, or all eligible nodes are still cordoned.
+- **Recreated pod stays `Pending`**: Check `kubectl -n demo describe pod <pod>`. Either `node-3` lacks TopoLVM space in the StorageClass's device class, a hard anti-affinity rule (`AntiAffinityInSharding`, `AntiAffinity`, or custom `spec.affinity`) blocks co-location with a pod already on `node-3`, or all eligible nodes are still cordoned. Remember to uncordon `node-1` and `node-2` if you abort the move.
 - **Full resync drops repeatedly on large shards**: Heavy writes during initial RDB transfer can overflow the primary's `client-output-buffer-limit` for replicas. See [Resolve Master-Replica Sync Failure](./How_to_Resolve_Master_Replica_Sync_Failure.md).
-- **Orphaned `fail` entry in `CLUSTER NODES`**: `redis-operator` preserves a deterministic Redis node ID per `<namespace>/<podName>` across PVC deletion. On CNIs that assign a new pod IP on recreation (such as Calico), check `CLUSTER MYID` on every running pod before running `CLUSTER FORGET`: a transient `fail` entry carrying a live pod's node ID will heal via peer address rewrite or gossip and must **not** be forgotten. Only use [Cleanup Invalid Redis Cluster Nodes](./How_to_Cleanup_Invalid_Cluster_Nodes.md) when the `fail` node ID does not match `CLUSTER MYID` on any live pod.
+- **Orphaned `fail` entry in `CLUSTER NODES`**: `redis-operator` preserves a deterministic Redis node ID per `<namespace>/<podName>` across PVC deletion. On CNIs that assign a new pod IP on recreation (such as Calico), check `CLUSTER MYID` on every running pod before running `CLUSTER FORGET`, even when the `fail` entry lists an old IP that no current pod owns: a transient `fail` entry carrying a live pod's node ID heals automatically (via startup peer-address rewrite in `redis-operator` 5.1+ or cluster gossip in earlier releases) and must **not** be forgotten. Only follow [Cleanup Invalid Redis Cluster Nodes](./How_to_Cleanup_Invalid_Cluster_Nodes.md) when the `fail` node ID does not match `CLUSTER MYID` on any live pod.
 
-## Limitations and Notes
+## Limitations and Notes {#limitations-and-notes}
 
-- **What was tested**: Exercised end-to-end on ACP `4.5.0` with TopoLVM (`topolvm-operator` `v4.5.13`) and Alauda Data Services Cache E1 (`redis-operator` `v5.2`, Redis `7.2.17`, 3 shards with 1 replica per shard, password authentication, IPv4 Kube-OVN without TLS), covering replica migration, `CLUSTER FAILOVER`, former-primary migration, and key verification across all 16,384 slots. TLS-enabled and Calico IP-change paths were verified from operator source (`run_cluster.sh`, `heal.go`) rather than live execution.
+- **What was tested**: Exercised end-to-end on ACP `4.5.0` with TopoLVM (`topolvm-operator` `v4.5.13`) and Alauda Data Services Cache E1 (`redis-operator` `v5.2.0-beta` pre-release build with Redis `7.2.17`, cross-checked against GA `v5.1.1`; 3 shards with 1 replica per shard, password authentication, IPv4 Kube-OVN without TLS), covering replica migration, `CLUSTER FAILOVER`, former-primary migration, and key verification across all 16,384 slots. TLS-enabled and pod-IP-change paths were verified against the operator implementation rather than live execution.
