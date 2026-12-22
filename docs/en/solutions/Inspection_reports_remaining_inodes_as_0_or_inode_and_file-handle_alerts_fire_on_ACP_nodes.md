@@ -118,6 +118,16 @@ If `courier` is not a Deployment, delete the pod that `kubectl -n cpaas-system g
 
 `indicators-standard-node` is a platform object. Re-check the query after a platform upgrade, and include the change in your pre-upgrade review of platform customizations.
 
+The edit leaves a corresponding `rpch` (ResourcePatch) on the cluster. Before a platform upgrade, delete that `rpch`; otherwise the upgrade can hang.
+
+> **Warning:** Deleting the `rpch` stops the query change from being kept, so the `/boot/efi` inspection row can return after the upgrade. Precondition: only the `rpch` that belongs to `indicators-standard-node`, and only after its YAML has been saved. Rollback: `kubectl apply -f /tmp/indicators-rpch.before.yaml` before the upgrade starts; after the upgrade, re-apply the ConfigMap edit if the row returns.
+
+```bash
+kubectl get rpch -A -o yaml > /tmp/indicators-rpch.before.yaml
+kubectl get rpch -A | grep -i indicators-standard-node
+kubectl delete rpch <rpch-name> -n <namespace>
+```
+
 ### Cause 3: inode or file-handle alert fires, but the node still has plenty of both
 
 Confirm the headroom before you treat the alert as noise:
