@@ -20,6 +20,7 @@ One of the following is seen with TopoLVM (LVM storage, CSI driver `topolvm.cybo
 - A TopoLVM volume has to be expanded, or a PVC expansion stays in `Resizing` / expanding and never finishes. This often happens when several PVCs (for example the brokers of a three-replica Kafka) are given all remaining capacity of the device class at once.
 - New TopoLVM nodes were added and have free capacity, but existing pods stay on the old nodes. After the old storage node was deleted, the pod stays `Pending` with an event such as `0/15 nodes are available: 3 node(s) had untolerated taint {node-role.kubernetes.io/control-plane: }, 4 node(s) didn't match Pod's node affinity/selector, 8 node(s) had volume node affinity conflict`.
 - The expansion entry of a TopoLVM PVC looks grayed out in the console while editing the YAML works, or a second disk was added to a node and the existing PVC still cannot grow into it.
+- A PVC was expanded (for example to 45Gi), but the logical volume that backs its PV on the node is still the old size (for example 20Gi), so the expansion has no effect; the `csi-resizer` container in `topolvm-controller` logs no error.
 
 For rejected access modes, mount errors, and new claims that cannot be scheduled, see [TopoLVM PVC rejects an access mode, fails to mount, or cannot be scheduled on ACP](./TopoLVM_PVC_rejects_an_access_mode_fails_to_mount_or_cannot_be_scheduled_on_ACP.md).
 
@@ -50,6 +51,10 @@ A TopoLVM PV has node affinity `topology.topolvm.cybozu.com/node` set to the nod
 TopoLVM PVCs support expansion, from **Actions > Expand** on the PVC detail page or by editing the PVC YAML. A PVC is one logical volume in one volume group, so it can only grow by the free space of that volume group.
 
 The platform supports several disks on one node. A disk added with **Storage Management > Local Storage > topolvm > Storage Devices > Add Storage Device** (`添加存储设备`, "Add Storage Device"; it asks for a node, a device class, and a storage device) can become a separate volume group instead of joining the volume group of the existing disk. In that case it serves new PVCs only and does not add capacity to existing ones.
+
+### Cause 5: the logical volume behind the PV is still smaller than the PVC request
+
+The PVC request and the PV capacity can be larger than the logical volume that actually backs the PV on the node. While the logical volume is still at its earlier size, the larger claim has no effect on the node and the expansion is ineffective; the `csi-resizer` container in `topolvm-controller` reports no error. The volume only has the size shown by `lvs` on the node, so the logical volume has to be resized to the requested size.
 
 ## Resolution
 
@@ -112,6 +117,30 @@ If `pvs` shows the new disk in a different volume group, it only serves new PVCs
 
 To give existing PVCs more room on a node whose TopoLVM disk is a virtual disk or a LUN, grow that disk in place and run `pvresize` on it. This enlarges the volume group that already holds the PVCs; see [TopoLVM device class capacity does not change after the underlying disk is expanded on ACP](./TopoLVM_device_class_capacity_does_not_change_after_the_underlying_disk_is_expanded_on_ACP.md). Adding another disk helps only new PVCs. In both cases, each PVC is then expanded on its own as in Cause 2.
 
+### Cause 5: the logical volume behind the PV is still smaller than the PVC request
+
+1. Compare the PVC request with the logical volume size on the node that owns the PV:
+
+   ```bash
+   kubectl get pvc <pvc> -n <namespace> -o jsonpath='{.spec.resources.requests.storage}{"\n"}'
+   kubectl get pv <pv> -o jsonpath='{.spec.csi.volumeHandle}{"\n"}'
+   lvs -a -o vg_name,lv_name,lv_size,lv_attr,data_percent,metadata_percent,pool_lv | grep <volumeHandle>
+   vgs -o vg_name,vg_size,vg_free
+   ```
+
+   The logical volume named by the PV's `volumeHandle` is smaller than the PVC request.
+
+2. Extend the logical volume to the size the PVC requests:
+
+   > **Warning:** Extending the logical volume allocates extents from the volume group or its thin pool, and the volume cannot be shrunk through Kubernetes. Precondition: `lvs` on the node shows the logical volume smaller than the PVC request, and the volume group or thin pool has free space (or thin over-provisioning) for the increase. Rollback: none for the allocated extents; setting the old request back does not shrink the logical volume.
+
+   ```bash
+   sudo lvextend -L <new-size> /dev/<vg-name>/<lv-name>
+   sudo lvs -o lv_name,vg_name,lv_size /dev/<vg-name>/<lv-name>
+   ```
+
+3. Confirm that `lvs` now shows the logical volume at the requested size. The local logical volume expansion is complete.
+
 ## Diagnostic Steps
 
 ```bash
@@ -125,6 +154,7 @@ kubectl get pod <pod> -n <namespace> -o jsonpath='{.spec.nodeName}{"\n"}{.status
 - `FileSystemResizePending`, a long `Resizing` condition, or several PVCs stuck expanding after they were given all remaining capacity: Cause 2. Compare the requested increase with `vgs` free space on the node.
 - The pod is `Pending` with `volume node affinity conflict`, or the PV node affinity names a node that no longer exists or is not the new node: Cause 3.
 - A grayed-out expansion entry, or a second disk that `pvs` shows as a separate volume group: Cause 4.
+- The logical volume named by the PV's `volumeHandle` in `lvs` is smaller than the PVC request while `csi-resizer` logs no error: Cause 5.
 - `did not have enough free storage` on a new claim after a disk was moved to a new device class is a scheduling problem; see the access-mode and scheduling article linked in the Issue.
 
 ## Related Information
