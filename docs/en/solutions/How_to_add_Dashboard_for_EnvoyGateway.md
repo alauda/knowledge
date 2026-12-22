@@ -2319,7 +2319,7 @@ spec:
                 kind: ACPCourierQuery
                 spec:
                   legendFormat: '{{envoy_cluster_name}}'
-                  query: sum by(envoy_cluster_name) (rate(envoy_cluster_upstream_rq_total{gateway_namespace="$gateway_ns",gateway="$gateway_name",envoy_cluster_name=~"$route"}[2m]))
+                  query: sum by(envoy_cluster_name) (rate(envoy_cluster_upstream_rq_total{gateway_namespace="$gateway_ns",gateway="$gateway_name",envoy_cluster_name=~"httproute/.*",envoy_cluster_name=~"$route"}[2m]))
       '11':
         kind: Panel
         spec:
@@ -2340,21 +2340,21 @@ spec:
                 kind: ACPCourierQuery
                 spec:
                   legendFormat: '{{envoy_cluster_name}} p99'
-                  query: histogram_quantile(0.99, sum by(le,envoy_cluster_name) (rate(envoy_cluster_upstream_rq_time_bucket{gateway_namespace="$gateway_ns",gateway="$gateway_name",envoy_cluster_name=~"$route"}[2m])))
+                  query: histogram_quantile(0.99, sum by(le,envoy_cluster_name) (rate(envoy_cluster_upstream_rq_time_bucket{gateway_namespace="$gateway_ns",gateway="$gateway_name",envoy_cluster_name=~"httproute/.*",envoy_cluster_name=~"$route"}[2m])))
           - kind: TimeSeriesQuery
             spec:
               plugin:
                 kind: ACPCourierQuery
                 spec:
                   legendFormat: '{{envoy_cluster_name}} p90'
-                  query: histogram_quantile(0.9, sum by(le,envoy_cluster_name) (rate(envoy_cluster_upstream_rq_time_bucket{gateway_namespace="$gateway_ns",gateway="$gateway_name",envoy_cluster_name=~"$route"}[2m])))
+                  query: histogram_quantile(0.9, sum by(le,envoy_cluster_name) (rate(envoy_cluster_upstream_rq_time_bucket{gateway_namespace="$gateway_ns",gateway="$gateway_name",envoy_cluster_name=~"httproute/.*",envoy_cluster_name=~"$route"}[2m])))
           - kind: TimeSeriesQuery
             spec:
               plugin:
                 kind: ACPCourierQuery
                 spec:
                   legendFormat: '{{envoy_cluster_name}} p50'
-                  query: histogram_quantile(0.5, sum by(le,envoy_cluster_name) (rate(envoy_cluster_upstream_rq_time_bucket{gateway_namespace="$gateway_ns",gateway="$gateway_name",envoy_cluster_name=~"$route"}[2m])))
+                  query: histogram_quantile(0.5, sum by(le,envoy_cluster_name) (rate(envoy_cluster_upstream_rq_time_bucket{gateway_namespace="$gateway_ns",gateway="$gateway_name",envoy_cluster_name=~"httproute/.*",envoy_cluster_name=~"$route"}[2m])))
       '12':
         kind: Panel
         spec:
@@ -2375,7 +2375,7 @@ spec:
                 kind: ACPCourierQuery
                 spec:
                   legendFormat: '{{envoy_cluster_name}}'
-                  query: sum by(envoy_cluster_name) (envoy_cluster_upstream_cx_active{gateway_namespace="$gateway_ns",gateway="$gateway_name",envoy_cluster_name=~"$route"})
+                  query: sum by(envoy_cluster_name) (envoy_cluster_upstream_cx_active{gateway_namespace="$gateway_ns",gateway="$gateway_name",envoy_cluster_name=~"httproute/.*",envoy_cluster_name=~"$route"})
       '13':
         kind: Panel
         spec:
@@ -2396,28 +2396,28 @@ spec:
                 kind: ACPCourierQuery
                 spec:
                   legendFormat: '{{envoy_cluster_name}} 2xx'
-                  query: sum by(envoy_cluster_name) (rate(envoy_cluster_upstream_rq_xx{gateway_namespace="$gateway_ns",gateway="$gateway_name",envoy_cluster_name=~"$route",envoy_response_code_class=~"2"}[2m]))
+                  query: sum by(envoy_cluster_name) (rate(envoy_cluster_upstream_rq_xx{gateway_namespace="$gateway_ns",gateway="$gateway_name",envoy_cluster_name=~"httproute/.*",envoy_cluster_name=~"$route",envoy_response_code_class=~"2"}[2m]))
           - kind: TimeSeriesQuery
             spec:
               plugin:
                 kind: ACPCourierQuery
                 spec:
                   legendFormat: '{{envoy_cluster_name}} 3xx'
-                  query: sum by(envoy_cluster_name) (rate(envoy_cluster_upstream_rq_xx{gateway_namespace="$gateway_ns",gateway="$gateway_name",envoy_cluster_name=~"$route",envoy_response_code_class=~"3"}[2m]))
+                  query: sum by(envoy_cluster_name) (rate(envoy_cluster_upstream_rq_xx{gateway_namespace="$gateway_ns",gateway="$gateway_name",envoy_cluster_name=~"httproute/.*",envoy_cluster_name=~"$route",envoy_response_code_class=~"3"}[2m]))
           - kind: TimeSeriesQuery
             spec:
               plugin:
                 kind: ACPCourierQuery
                 spec:
                   legendFormat: '{{envoy_cluster_name}} 4xx'
-                  query: sum by(envoy_cluster_name) (rate(envoy_cluster_upstream_rq_xx{gateway_namespace="$gateway_ns",gateway="$gateway_name",envoy_cluster_name=~"$route",envoy_response_code_class=~"4"}[2m]))
+                  query: sum by(envoy_cluster_name) (rate(envoy_cluster_upstream_rq_xx{gateway_namespace="$gateway_ns",gateway="$gateway_name",envoy_cluster_name=~"httproute/.*",envoy_cluster_name=~"$route",envoy_response_code_class=~"4"}[2m]))
           - kind: TimeSeriesQuery
             spec:
               plugin:
                 kind: ACPCourierQuery
                 spec:
                   legendFormat: '{{envoy_cluster_name}} 5xx'
-                  query: sum by(envoy_cluster_name) (rate(envoy_cluster_upstream_rq_xx{gateway_namespace="$gateway_ns",gateway="$gateway_name",envoy_cluster_name=~"$route",envoy_response_code_class=~"5"}[2m]))
+                  query: sum by(envoy_cluster_name) (rate(envoy_cluster_upstream_rq_xx{gateway_namespace="$gateway_ns",gateway="$gateway_name",envoy_cluster_name=~"httproute/.*",envoy_cluster_name=~"$route",envoy_response_code_class=~"5"}[2m]))
       '14':
         kind: Panel
         spec:
@@ -2438,7 +2438,7 @@ spec:
                 kind: ACPCourierQuery
                 spec:
                   legendFormat: '{{envoy_cluster_name}}'
-                  query: avg by(envoy_cluster_name) (envoy_cluster_membership_healthy{gateway_namespace="$gateway_ns",gateway="$gateway_name",envoy_cluster_name=~"$route"}) / avg by(envoy_cluster_name) (envoy_cluster_membership_total{gateway_namespace="$gateway_ns",gateway="$gateway_name",envoy_cluster_name=~"$route"})
+                  query: avg by(envoy_cluster_name) (envoy_cluster_membership_healthy{gateway_namespace="$gateway_ns",gateway="$gateway_name",envoy_cluster_name=~"httproute/.*",envoy_cluster_name=~"$route"}) / avg by(envoy_cluster_name) (envoy_cluster_membership_total{gateway_namespace="$gateway_ns",gateway="$gateway_name",envoy_cluster_name=~"httproute/.*",envoy_cluster_name=~"$route"})
       '15':
         kind: Panel
         spec:
@@ -2459,14 +2459,14 @@ spec:
                 kind: ACPCourierQuery
                 spec:
                   legendFormat: '{{envoy_cluster_name}} total'
-                  query: sum by(envoy_cluster_name) (envoy_cluster_membership_total{gateway_namespace="$gateway_ns",gateway="$gateway_name",envoy_cluster_name=~"$route"})
+                  query: sum by(envoy_cluster_name) (envoy_cluster_membership_total{gateway_namespace="$gateway_ns",gateway="$gateway_name",envoy_cluster_name=~"httproute/.*",envoy_cluster_name=~"$route"})
           - kind: TimeSeriesQuery
             spec:
               plugin:
                 kind: ACPCourierQuery
                 spec:
                   legendFormat: '{{envoy_cluster_name}} healthy'
-                  query: sum by(envoy_cluster_name) (envoy_cluster_membership_healthy{gateway_namespace="$gateway_ns",gateway="$gateway_name",envoy_cluster_name=~"$route"})
+                  query: sum by(envoy_cluster_name) (envoy_cluster_membership_healthy{gateway_namespace="$gateway_ns",gateway="$gateway_name",envoy_cluster_name=~"httproute/.*",envoy_cluster_name=~"$route"})
       '16':
         kind: Panel
         spec:
@@ -2522,35 +2522,35 @@ spec:
                 kind: ACPCourierInstantQuery
                 spec:
                   legendFormat: '{{envoy_cluster_name}}'
-                  query: sum by(envoy_cluster_name) (rate(envoy_cluster_upstream_rq_total{gateway_namespace="$gateway_ns",gateway="$gateway_name",envoy_cluster_name=~"$route"}[2m]))
+                  query: sum by(envoy_cluster_name) (rate(envoy_cluster_upstream_rq_total{gateway_namespace="$gateway_ns",gateway="$gateway_name",envoy_cluster_name=~"httproute/.*",envoy_cluster_name=~"$route"}[5m]))
           - kind: TimeSeriesQuery
             spec:
               plugin:
                 kind: ACPCourierInstantQuery
                 spec:
                   legendFormat: '{{envoy_cluster_name}}'
-                  query: sum by(envoy_cluster_name) (rate(envoy_cluster_upstream_rq_xx{gateway_namespace="$gateway_ns",gateway="$gateway_name",envoy_cluster_name=~"$route",envoy_response_code_class=~"[45]"}[2m])) / sum by(envoy_cluster_name) (rate(envoy_cluster_upstream_rq_xx{gateway_namespace="$gateway_ns",gateway="$gateway_name",envoy_cluster_name=~"$route"}[2m]))
+                  query: (sum by(envoy_cluster_name) (rate(envoy_cluster_upstream_rq_xx{gateway_namespace="$gateway_ns",gateway="$gateway_name",envoy_cluster_name=~"httproute/.*",envoy_cluster_name=~"$route",envoy_response_code_class=~"[45]"}[5m])) or on(envoy_cluster_name) (0 * sum by(envoy_cluster_name) (rate(envoy_cluster_upstream_rq_xx{gateway_namespace="$gateway_ns",gateway="$gateway_name",envoy_cluster_name=~"httproute/.*",envoy_cluster_name=~"$route"}[5m])))) / (sum by(envoy_cluster_name) (rate(envoy_cluster_upstream_rq_xx{gateway_namespace="$gateway_ns",gateway="$gateway_name",envoy_cluster_name=~"httproute/.*",envoy_cluster_name=~"$route"}[5m])) > 0)
           - kind: TimeSeriesQuery
             spec:
               plugin:
                 kind: ACPCourierInstantQuery
                 spec:
                   legendFormat: '{{envoy_cluster_name}}'
-                  query: histogram_quantile(0.5, sum by(le,envoy_cluster_name) (rate(envoy_cluster_upstream_rq_time_bucket{gateway_namespace="$gateway_ns",gateway="$gateway_name",envoy_cluster_name=~"$route"}[2m])))
+                  query: histogram_quantile(0.5, sum by(le,envoy_cluster_name) (rate(envoy_cluster_upstream_rq_time_bucket{gateway_namespace="$gateway_ns",gateway="$gateway_name",envoy_cluster_name=~"httproute/.*",envoy_cluster_name=~"$route"}[5m])))
           - kind: TimeSeriesQuery
             spec:
               plugin:
                 kind: ACPCourierInstantQuery
                 spec:
                   legendFormat: '{{envoy_cluster_name}}'
-                  query: histogram_quantile(0.9, sum by(le,envoy_cluster_name) (rate(envoy_cluster_upstream_rq_time_bucket{gateway_namespace="$gateway_ns",gateway="$gateway_name",envoy_cluster_name=~"$route"}[2m])))
+                  query: histogram_quantile(0.9, sum by(le,envoy_cluster_name) (rate(envoy_cluster_upstream_rq_time_bucket{gateway_namespace="$gateway_ns",gateway="$gateway_name",envoy_cluster_name=~"httproute/.*",envoy_cluster_name=~"$route"}[5m])))
           - kind: TimeSeriesQuery
             spec:
               plugin:
                 kind: ACPCourierInstantQuery
                 spec:
                   legendFormat: '{{envoy_cluster_name}}'
-                  query: histogram_quantile(0.99, sum by(le,envoy_cluster_name) (rate(envoy_cluster_upstream_rq_time_bucket{gateway_namespace="$gateway_ns",gateway="$gateway_name",envoy_cluster_name=~"$route"}[2m])))
+                  query: histogram_quantile(0.99, sum by(le,envoy_cluster_name) (rate(envoy_cluster_upstream_rq_time_bucket{gateway_namespace="$gateway_ns",gateway="$gateway_name",envoy_cluster_name=~"httproute/.*",envoy_cluster_name=~"$route"}[5m])))
       '2':
         kind: Panel
         spec:
@@ -2826,14 +2826,14 @@ spec:
         customAllValue: .*
         display:
           hidden: false
-          name: route
+          name: HTTP Route
         name: route
         plugin:
           kind: ACPCourierVariable
           spec:
             labelName: envoy_cluster_name
             matchers:
-            - envoy_cluster_upstream_rq_total{gateway_namespace="$gateway_ns",gateway="$gateway_name",envoy_cluster_name=~"httproute.*"}
+            - envoy_cluster_membership_total{gateway_namespace="$gateway_ns",gateway="$gateway_name",envoy_cluster_name=~"httproute/.*"}
         sort: alphabetical-asc
     - kind: ListVariable
       spec:
@@ -2867,7 +2867,7 @@ kubectl get persesdashboards.perses.dev -n cpaas-system \
   envoygateway-adminspace-data-panel-dashboard
 ```
 
-In **Platform Management**, go to **Operations Center** > **Monitor** > **Dashboards (Perses)** and select the target cluster. Open the two dashboards in the `container-platform` folder. Ensure monitoring is scraping the control plane and proxy PodMonitors or the equivalent scrape configuration. In the control plane dashboard, select a namespace and check reconciliation and resource apply metrics. In the data plane dashboard, change the Gateway namespace and Gateway, verify that the Route choices update, and check request rate, latency, and endpoint health.
+In **Platform Management**, go to **Operations Center** > **Monitor** > **Dashboards (Perses)** and select the target cluster. Open the two dashboards in the `container-platform` folder. Ensure monitoring is scraping the control plane and proxy PodMonitors or the equivalent scrape configuration. In the control plane dashboard, select a namespace and check reconciliation and resource apply metrics. In the data plane dashboard, change the Gateway namespace and Gateway, verify that the **HTTP Route** choices update, and check request rate, latency, and endpoint health. The HTTP route charts and **Last 5 Min Route Status** show HTTPRoute metrics. Select **TCP/TLS Route** for TCPRoute and TLSRoute connection metrics. HTTP rate and latency panels require recent request samples. Latency percentiles are empty when the query window contains no requests.
 
 In the data plane dashboard, select a Gateway namespace and Gateway, then use **TCP/TLS Route** to filter the two connection charts. **TCP/TLS Upstream Active Connections by Pod** shows open upstream connections. **TCP/TLS Upstream Connection Overflows (5m) by Pod** shows the increase in the overflow counter over the previous five minutes. Each series identifies the proxy Pod and upstream cluster. If the route or series is missing, check that ACP is scraping the proxy and that the route has received traffic.
 
