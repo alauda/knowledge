@@ -3,7 +3,8 @@ kind:
   - Troubleshooting
 products:
   - Alauda Container Platform
-ProductsVersion: []
+ProductsVersion:
+  - 4.3.x
 ---
 
 # kube-ovn-pinger CrashLoopBackOff context deadline exceeded on bonded NICs due to Geneve TX checksum offload on ACP
@@ -38,6 +39,8 @@ The permanent fix is a NIC firmware update from the NIC vendor. Disabling TX off
 ### Cause 2: UDP 6081 is blocked between the nodes
 
 When a host firewall, security group or network ACL drops UDP `6081` between the worker nodes and the control-plane nodes, the Geneve tunnel never carries traffic. Pod traffic from the workers to the API server through the `kubernetes` Service crosses that tunnel, so every pinger on the workers times out with the log above and stays in `CrashLoopBackOff`; the pinger on the control-plane node reaches the API server on its own node and keeps running. `tcpdump` on a worker shows no UDP `6081` packets from the other nodes at all, which tells this cause apart from Cause 1, where the packets arrive but carry bad checksums. Disabling TX offload does not help here.
+
+A one-way policy fails in the same way as a complete block. When the policy allows TCP only, or allows UDP `6081` from the control-plane nodes to the workers but not from the workers to the control-plane nodes, the workers do receive Geneve packets and a capture on a worker shows them, yet their replies are dropped, the tunnel carries no traffic, and the pinger on the added node still logs the timeout above. On a newly added node, check the security group attached to that node as well as the host firewall: a security group that does not allow UDP at all produces the same log, and turning TX offload off or restarting `ovs-ovn` and `kube-ovn-cni` does not help.
 
 On a newly deployed cluster, TCP `6642` to the `ovn-central` nodes is often blocked by the same policy. Then `kube-ovn-cni` on the workers also restarts with `network not ready after <n> ping to gateway`, and `kube-ovn-controller` logs `chassis ... not registered for node ...`. Opening `6642` brings the CNI up; the pingers recover only after `6081` is opened as well. The general procedure for a blocked Geneve port is in [Cross-node Pod traffic fails on the Kube-OVN Geneve overlay because of UDP 6081, TX offload or MTU on ACP](Cross_node_Pod_traffic_fails_on_the_Kube-OVN_Geneve_overlay_because_of_UDP_6081_TX_offload_or_MTU_on_ACP.md), Cause 1.
 
@@ -90,9 +93,9 @@ On a newly deployed cluster, TCP `6642` to the `ovn-central` nodes is often bloc
    nc -v -z -w 2 <ovn-central-node-ip> 6642
    ```
 
-   No UDP `6081` packets from the other nodes confirms this cause. `Ncat: TIMEOUT.` on `6642` means that port is blocked too.
+   No UDP `6081` packets from the other nodes confirms this cause. `Ncat: TIMEOUT.` on `6642` means that port is blocked too. Packets arriving on the new node do not rule this cause out, because the block may be on the return direction only: read the host firewall on the new node and on the control-plane nodes, and the security group attached to the new node, and check whether UDP is allowed in both directions.
 
-2. Open UDP `6081` between all cluster nodes, in both directions, and TCP `6642` from every node to the `ovn-central` nodes, on the host firewalls and on every network device in the path. Limit the source to the cluster node addresses.
+2. Open UDP `6081` between all cluster nodes, in both directions, and TCP `6642` from every node to the `ovn-central` nodes, on the host firewalls and on every network device in the path. Limit the source to the cluster node addresses. A rule that allows only TCP, or UDP from the control-plane nodes to the workers without the reverse, must be changed so that UDP `6081` is allowed both ways between every pair of nodes.
 
    > **Warning:** The rules open the Geneve and OVN southbound ports on the nodes. Restrict the source to the node CIDR and apply them in a maintenance window with console access. To roll back, delete the same rules (`iptables -D INPUT ...`); rules on a network device are rolled back on that device.
 
@@ -135,6 +138,6 @@ On a newly deployed cluster, TCP `6642` to the `ovn-central` nodes is often bloc
    tcpdump -i <nic> -nn -vv udp port 6081
    ```
 
-   A capture taken on the sending node shows bad checksums whenever offload is on, because `tcpdump` sees the packet before the NIC fills in the checksum. Only a capture on the receiving side is evidence.
+   A capture taken on the sending node shows bad checksums whenever offload is on, because `tcpdump` sees the packet before the NIC fills in the checksum. Only a capture on the receiving side is evidence. If UDP `6081` packets do arrive from the other nodes, capture on a control-plane node while a worker pinger restarts: no UDP `6081` from the worker, or a firewall or security group rule that allows UDP in one direction only, is the same Cause 2.
 
 4. If disabling TX offload on all slave NICs makes `kube-ovn-pinger` recover, Cause 1 is confirmed. If the pingers recover only after UDP `6081` is opened, it is Cause 2.

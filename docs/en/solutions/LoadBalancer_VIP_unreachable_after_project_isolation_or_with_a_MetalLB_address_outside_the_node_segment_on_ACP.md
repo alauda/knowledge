@@ -18,6 +18,7 @@ The external IP that MetalLB assigned to a `LoadBalancer` Service does not answe
 - A tool exposed by MetalLB (for example Harbor) cannot be reached from the global cluster. The integration fails with `katanomi-plugin to harbor domain address request timeout`. The domain resolves, but from a global master and from inside the `katanomi-plugin` container network namespace:
   - `ping <harbor-ip>` returns `Destination Port Unreachable`, `4 packets transmitted, 0 received, +4 errors, 100% packet loss`;
   - `curl -v https://<harbor-ip>:443 --insecure` and `telnet <harbor-ip> 443` hang at `Trying <harbor-ip>...`.
+- The external address pool is running out of addresses, and another IP segment that is not in the node subnet is to be allocated to the platform.
 
 ## Root Cause
 
@@ -30,6 +31,8 @@ The cluster network policy introduced in ACP 4.2 is based on `AdminNetworkPolicy
 ### Cause 2: the MetalLB address is in a segment the nodes are not in
 
 In MetalLB layer 2 mode, a node answers ARP for the VIP on its own network, so the external address pool must be Layer 2 reachable from the nodes that announce it. When the nodes have their addresses in one `/24` and the MetalLB address is in a different `/24` that the nodes are not attached to, no node can answer for the VIP and it is unreachable from other networks. This is not a firewall problem; compare the VIP with the node segment before requesting firewall changes.
+
+A pool does not have to use the node subnet itself. In L2 mode an address in another segment works as long as that segment is Layer 2 reachable from the available nodes; when the segment differs from the node subnet, the network side has to configure it on the VLAN gateway where the nodes reside (for example as a secondary address), otherwise VIPs can be allocated but are not reachable. The segment must not contain addresses already in use on the physical network (including the gateway IP) and must not overlap the cluster Pod or Service CIDRs. In BGP mode the pool can use a segment different from the nodes and the VIP routes are advertised to upstream routers, which must support BGP, have the peers configured and allow TCP `179`; BGP is Alpha on ACP.
 
 ### Cause 3: `externalTrafficPolicy: Local` and MetalLB announce from different nodes
 
@@ -94,6 +97,13 @@ curl -kv --max-time 5 https://<new-vip>:443/ -o /dev/null
 ```
 
 Test the new address from a global node before re-running the integration. If the integration uses a domain name held in a CoreDNS host record, point that record at the new address; see "CoreDNS Host Alias records do not take effect because a ResourcePatch removes data hosts from cpaas-coredns on ACP".
+
+If the pool is short of addresses, allocate another segment to the platform instead of moving the current VIPs. Confirm with the network side first that the new segment is Layer 2 reachable from the available nodes (or, in BGP mode, that the upstream routers will learn the route), that it holds no addresses in use on the physical network, and that it does not overlap the Pod or Service CIDRs. Then use one of two ways:
+
+- Append the segment to the existing pool. In the console go to **Administrator** > **Networking** > **External IPs** > **External IP Pools**, open the menu of the target pool and select **Update**, then under **IP Resources** click **Add** and enter the new segment as a CIDR or an IP range. Add entries only; modifying or deleting an existing entry can affect the addresses already allocated from it.
+- Create a second pool. Go to **Administrator** > **Networking** > **External IPs** > **External IP Pools** > **Create External IP Pools**, set **Type** to `L2`, fill in **IP Resources**, and select as **Available Nodes** the nodes that are Layer 2 interconnected with the new segment. A pool created on the page takes part in automatic allocation by default, so a new `LoadBalancer` Service without an annotation may also receive an address from the new pool; to keep the pool for selected Services only, set `spec.autoAssign: false` (see [Prevent MetalLB from auto-assigning IPs by marking an IPAddressPool non-autoassign](Prevent_MetalLB_from_auto_assigning_IPs_by_marking_an_IPAddressPool_non_autoassign.md)).
+
+To make a Service take its address from a specific pool, add the annotation `metallb.universe.tf/address-pool: <pool-name>` to the Service.
 
 ### Cause 3: `externalTrafficPolicy: Local` and MetalLB announce from different nodes
 
@@ -169,7 +179,13 @@ Test the new address from a global node before re-running the integration. If th
    ip -4 route
    ```
 
-   A VIP in no node subnet: Cause 2. To see the failure from the calling component, repeat the test inside its network namespace on a global master:
+   A VIP in no node subnet, where the network side has not made that segment Layer 2 reachable from the nodes: Cause 2. To see the ranges the pools hold and which of them allocate automatically:
+
+   ```bash
+   kubectl get ipaddresspools.metallb.io -A -o custom-columns=NAME:.metadata.name,AUTO:.spec.autoAssign,ADDR:.spec.addresses
+   ```
+
+   To see the failure from the calling component, repeat the test inside its network namespace on a global master:
 
    ```bash
    crictl ps | grep katanomi-plugin
