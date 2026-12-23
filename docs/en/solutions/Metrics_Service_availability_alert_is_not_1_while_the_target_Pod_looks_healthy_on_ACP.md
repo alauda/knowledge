@@ -17,7 +17,7 @@ The real-time alert page reports that the availability of a Metrics Service obta
 
 The built-in rule on a cluster has this shape (the `vmcluster` label is the cluster name):
 
-```promql
+```text
 max by (namespace, service) (up{vmcluster="<cluster-name>",service!="kube-prometheus-exporter-dockerd",job!="apiserver",job!="kube-controller-manager",job!="kube-scheduler",job!="kubelet",job!="kube-dns",job!="kube-etcd"}) != 1
 ```
 
@@ -124,7 +124,7 @@ Felix metrics can be disabled on purpose, as in [Disable Calico Node Metrics Por
 
 1. In vmui on the affected cluster, compare scrape duration with the timeout:
 
-   ```promql
+   ```text
    scrape_duration_seconds{vmcluster="<cluster-name>",job="cluster-enhancer-apiserver"}
    ```
 

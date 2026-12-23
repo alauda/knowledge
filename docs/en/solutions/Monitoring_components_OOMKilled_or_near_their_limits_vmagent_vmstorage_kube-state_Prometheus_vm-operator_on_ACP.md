@@ -211,7 +211,7 @@ If the previous log is dominated by `certificate_expires_time` queries, also cou
 
 4. When `vmagent` restarts with `502` on remote write and is not `OOMKilled`, count the certificate series in vmui before adding memory:
 
-   ```promql
+   ```text
    count({__name__="certificate_expires_time"})
    ```
 

@@ -108,7 +108,7 @@ Prometheus authentication is enforced by the platform and cannot be bypassed; th
 
 6. For an external system that only needs business Pod CPU, memory and network I/O, query this API rather than the platform API, and exclude platform namespaces, for example:
 
-   ```promql
+   ```text
    sum by (namespace, pod) (rate(container_cpu_usage_seconds_total{namespace!~"cpaas-system|kube-system",container!="",container!="POD"}[5m]))
    ```
 

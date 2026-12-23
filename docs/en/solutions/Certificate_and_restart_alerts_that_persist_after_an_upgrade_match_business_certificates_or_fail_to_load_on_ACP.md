@@ -43,7 +43,7 @@ The certificate policy warns 30 days and 10 days before expiry. That frequency i
 
 The rule `计算组件下容器组最近5分钟的重启次数 > 0 且持续 1 分钟` (Pod restarts in the last 5 minutes > 0, level `提示` info) fires several times within minutes during a cluster upgrade. It queries `cpaas_advanced_kube_pod_container_status_restarts_total` with an expression of this shape:
 
-```promql
+```text
 sum by (kind, name, namespace, pod) (round((increase(cpaas_advanced_kube_pod_container_status_restarts_total{kind=~"Deployment",name=~"<workload>",namespace=~"<namespace>"}[5m]) + abs(increase(cpaas_advanced_kube_pod_container_status_restarts_total{...}[5m]))) / 2))
 ```
 
@@ -124,7 +124,7 @@ These changes reduce frequency only; they do not reduce query load.
 
 2. Query the raw series in the VictoriaMetrics UI over the alert window:
 
-   ```promql
+   ```text
    cpaas_advanced_kube_pod_container_status_restarts_total{namespace="<namespace>",pod="<pod>"}
    ```
 

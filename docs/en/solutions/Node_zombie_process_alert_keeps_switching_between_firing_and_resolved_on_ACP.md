@@ -27,7 +27,7 @@ The rule expression is `node_processes_state{state="Z"}>10`. Zombie processes on
 
 1. Confirm that the metric is collected and see how it moves. In vmui on that cluster, run the rule expression and the raw series over the last hours:
 
-   ```promql
+   ```text
    node_processes_state{state="Z"} > 10
    node_processes_state{state="Z"}
    ```

@@ -70,7 +70,7 @@ An imported dashboard can carry a variable (`变量`, Variables) whose own expre
 
 Remove the variable from the range selector. Put a fixed duration in the query, or use a query that does not need the range, and select the window with the time range picker at the top of the dashboard (for example `近 7 天`, last 7 days):
 
-```promql
+```text
 sum(last_over_time(api_requests_total{appId="$appId"}[7d]))
 ```
 
@@ -85,7 +85,7 @@ Edit each affected panel and change its type to a line chart (`趋势图`). No s
 1. Edit the panel query and remove the selectors that reference Grafana template variables (`$instance`, `$gpu`, and similar), or replace them with fixed values or with variables defined on the platform dashboard.
 2. Run the edited expression in vmui or the Prometheus UI before saving it, for example:
 
-   ```promql
+   ```text
    DCGM_FI_DEV_POWER_USAGE
    ```
 
@@ -100,7 +100,7 @@ If the **Create Dashboard** form has the **Folder** field, type the new folder n
 1. Build each chart with **Add Chart** (`添加图表`) on the application's custom panel instead of importing a JSON file.
 2. Test each expression in vmui or the Prometheus UI first, restricted to the application's namespace:
 
-   ```promql
+   ```text
    mysql_up{namespace="<namespace>"}
    ```
 
@@ -118,7 +118,7 @@ There is no bulk-import path for application custom panels.
 
 3. Open the dashboards in the `container-platform` folder. The data-plane dashboard has a **Response Codes (Route)** panel, which reads `envoy_cluster_upstream_rq_xx` grouped by `envoy_response_code_class`. For an alert on the 5xx responses of one gateway, use an expression such as:
 
-   ```promql
+   ```text
    sum by (envoy_cluster_name) (rate(envoy_cluster_upstream_rq_xx{gateway_namespace="<gateway-namespace>", gateway="<gateway-name>", envoy_response_code_class="5"}[2m]))
    ```
 

@@ -138,7 +138,7 @@ To renew it, follow "Replace the platform access certificate in dex.tls on ACP".
 
 3. For Cause 3, count the certificate series and inspect the monitoring query latency:
 
-   ```promql
+   ```text
    count({__name__="certificate_expires_time"})
    ```
 

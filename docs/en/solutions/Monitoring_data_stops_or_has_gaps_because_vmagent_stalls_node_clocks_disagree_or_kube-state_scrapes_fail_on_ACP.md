@@ -146,7 +146,7 @@ The exporter Pod is Running with 0 restarts. `scrape_duration_seconds{job="kube-
 
 1. Confirm the gap and the log line:
 
-   ```promql
+   ```text
    up{service="kube-prometheus-exporter-kube-state"}
    scrape_duration_seconds{job="kube-state"}
    ```

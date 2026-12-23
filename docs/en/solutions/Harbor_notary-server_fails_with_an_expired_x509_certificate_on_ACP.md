@@ -160,7 +160,7 @@ spec:
      "SELECT state, count(*) FROM pg_stat_activity GROUP BY 1;"
    ```
 
-   Sessions at the limit while notary-server restarts on the x509 error: the core outage comes from Cause 1, and restarting `harbor-core` only helps until notary fills the pool again. No notary x509 error: see [{G3T}]({G3}).
+   Sessions at the limit while notary-server restarts on the x509 error: the core outage comes from Cause 1, and restarting `harbor-core` only helps until notary fills the pool again. No notary x509 error: see [Harbor PostgreSQL rejects sessions with too many clients already (SQLSTATE 53300)](Harbor_PostgreSQL_rejects_sessions_with_too_many_clients_already_SQLSTATE_53300.md).
 
 4. Branch:
 

@@ -127,7 +127,7 @@ Built-in rules can be restored from the platform's own copy, for example by an u
 2. Under the alert rules, click **Add Alert Rule** and set the alert type to **Custom Alert**.
 3. Enter the metric name and the expression. Scope the expression to the workload and test it in the metrics UI first. In a project or namespace view the expression must carry the namespace label, or the preview stays empty:
 
-   ```promql
+   ```text
    max by (pod) (jvm_memory_used_bytes{area="heap",namespace="<namespace>",pod=~"<workload>-.*"} / jvm_memory_max_bytes{area="heap",namespace="<namespace>",pod=~"<workload>-.*"})
    ```
 

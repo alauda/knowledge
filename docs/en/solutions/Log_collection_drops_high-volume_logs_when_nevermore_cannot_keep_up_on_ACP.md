@@ -26,7 +26,7 @@ During a load test, application logs are emitted at a high rate, often after the
 
 3. Confirm that the collector queue stops growing and that new application logs become searchable. The metric below can be used to observe the rate of log records emitted by `nevermore`:
 
-   ```promql
+   ```text
    sum by (node) (rate(nevermore_output_record_total{flavor="log"}[5m]))
    ```
 

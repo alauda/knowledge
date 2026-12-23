@@ -62,7 +62,7 @@ A JVM garbage-collection panel calculates an average duration by dividing the ra
 
 1. Compare a raw metric and the recorded metric built from it over the same window, then read `vmselect`:
 
-   ```promql
+   ```text
    node_cpu_seconds_total{mode="idle"}
    node_cpu_utilization
    ```
@@ -158,13 +158,13 @@ A JVM garbage-collection panel calculates an average duration by dividing the ra
 
 1. Query the raw counters and the original ratio over the same window. Use the label set that identifies one JVM series, for example `k8s_pod_name`, `jvm_gc_name`, and `jvm_gc_action`:
 
-   ```promql
+   ```text
    sum by (k8s_pod_name, jvm_gc_name, jvm_gc_action) (rate(jvm_gc_duration_count{k8s_namespace_name="<namespace>", vmcluster="<vmcluster>"}[2m]))
    ```
 
 2. Make the ratio explicit for both states: calculate it only when the count rate is positive, and return zero when the count rate is exactly zero. Keep the `and`/`or` matching labels identical on both sides:
 
-   ```promql
+   ```text
    (
      sum by (k8s_pod_name, jvm_gc_name, jvm_gc_action) (
        rate(jvm_gc_duration_sum{k8s_namespace_name="<namespace>", vmcluster="<vmcluster>"}[2m])

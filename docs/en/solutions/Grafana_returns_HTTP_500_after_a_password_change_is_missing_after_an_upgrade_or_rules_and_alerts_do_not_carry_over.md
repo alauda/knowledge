@@ -169,7 +169,7 @@ kubectl -n cpaas-system logs deploy/apollo --tail=200 | grep -Ei 'webhook|Invali
 
 Create a custom alert rule from the expression you need, with your own threshold, for example:
 
-```promql
+```text
 increase(etcd_server_proposals_failed_total[5m]) > 0
 ```
 

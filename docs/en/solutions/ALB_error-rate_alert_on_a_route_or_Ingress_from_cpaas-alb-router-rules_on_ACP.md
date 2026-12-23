@@ -38,7 +38,7 @@ Many `cpaas-system` Ingresses firing at once (`dex`, `frontend`, `apollo`, `cour
 
 On ACP 4.1.5 the alert is `global-alb2` `error-rate > 5%` for 30 seconds (`error-rate > 5%且持续30s`). Per rule, only `ingress/cpaas-system/courier-api/global-alb2` is elevated (maximum 14.29%), while `razor`, `frontend`, `erebus`, `dex`, `base-api` and `archon` stay at 0%. The expression is:
 
-```promql
+```text
 sum(rate(nginx_http_status{namespace=~"cpaas-system",pod=~"global-alb2-.*",status=~"[4-5].*",vmcluster="global"}[5m])) / (sum(irate(nginx_http_status{namespace=~"cpaas-system",pod=~"global-alb2-.*",vmcluster="global"}[5m])) + 0.01)
 ```
 
@@ -77,7 +77,7 @@ The 5xx come from one `GET` rule, `global-alb2-00443-<suffix>`, which matches `S
 
 1. Break the 5xx down by rule in vmui, then read the rule and the backend log:
 
-   ```promql
+   ```text
    sort_desc(sum by(rule,method)(nginx_http_status{status=~"[5].*",svc_name="courier-api"}))
    ```
 
@@ -118,7 +118,7 @@ Do not raise it when the `nginx` access log has no matching errors (no-action ca
 
 3. Break down the error ratio by Ingress:
 
-   ```promql
+   ```text
    sort_desc(sum by (rule) (rate(nginx_http_status{status=~"[4-5].*"}[5m])))
    ```
 

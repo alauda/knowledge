@@ -56,7 +56,7 @@ On a VictoriaMetrics cluster (for example ACP 4.3.2), the evaluator reads `VMRul
 
 Do not lower the threshold and do not restart Alertmanager. Emit the keyword again after the series exists, and evaluate this shape (replace the matchers):
 
-```promql
+```text
 round(sum(rate(workload_log_keyword_count{cluster_name="<cluster>",kind=~"(?i:(Deployment))",name="<workload>",namespace="<namespace>",query="<keyword>"}[300s])) * 300) >= 1
 ```
 
@@ -66,13 +66,13 @@ The notification does not contain the log line; it carries `query`, `cluster`, `
 
 Wrap the range in `rate()` or `increase()` before aggregating, or drop the range selector if the metric is already an instant vector. Rejected:
 
-```promql
+```text
 sum by (namespace) (container_cpu_usage_seconds_total[5m])
 ```
 
 Accepted:
 
-```promql
+```text
 sum by (namespace) (rate(container_cpu_usage_seconds_total[5m]))
 ```
 

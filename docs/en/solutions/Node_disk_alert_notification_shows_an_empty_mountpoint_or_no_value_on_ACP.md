@@ -27,7 +27,7 @@ Related article: [Notification template cannot show metric labels such as job, i
 
 The `node.disk.space.utilization` expression in the PrometheusRule `cpaas-system/cpaas-node-rules` has this shape:
 
-```promql
+```text
 max by (node_name,host_ip,node,ip,instance,device) (avg by(node_name,host_ip,node,ip,instance,device,mountpoint) (node_filesystem_used{node=~".*",device!~"rootfs|tmpfs|shm",mountpoint!~"/run/containerd/.*"}) / avg by(node_name,host_ip,node,ip,instance,device,mountpoint) (node_filesystem_size_bytes{...}))>0.5
 ```
 

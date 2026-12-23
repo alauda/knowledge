@@ -101,7 +101,7 @@ A restart of `kube-scheduler` or `kube-controller-manager` days earlier, with ol
    kubectl get cm -n cpaas-system indicators-standard-cluster -o yaml | grep -A5 cluster.monitor.scrape.latency
    ```
 
-   ```promql
+   ```text
    avg by (namespace, job) (avg_over_time(scrape_duration_seconds{}[5m]))
    ```
 
@@ -176,7 +176,7 @@ A restart of `kube-scheduler` or `kube-controller-manager` days earlier, with ol
 
 2. Compare the scrape time of every job:
 
-   ```promql
+   ```text
    avg by (namespace, job) (avg_over_time(scrape_duration_seconds{}[5m]))
    ```
 
