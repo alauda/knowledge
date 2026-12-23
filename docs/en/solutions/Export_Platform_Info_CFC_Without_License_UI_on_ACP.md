@@ -15,8 +15,7 @@ Enabling the license UI currently requires turning on the Feature Gate page, whi
 
 ## Environment
 
-- Alauda Container Platform (ACP) 4.4 / 4.5 (international license-exempt packages)
-- Applicable as well to other ACP 4.x releases where a direct HTTP export is needed
+- Alauda Container Platform (ACP) 4.3 / 4.4 / 4.5 (international license-exempt packages)
 
 ## Resolution
 
