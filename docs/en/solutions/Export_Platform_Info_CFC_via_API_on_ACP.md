@@ -3,6 +3,7 @@ products:
    - Alauda Container Platform
 kind:
    - Solution
+id: KB261200039
 ---
 
 # Export Platform Information (platform_info.cfc) via API
