@@ -137,10 +137,12 @@ Confirm all three voters report `Lag` `0`.
 
 ### Step 4 — Move stateless pods, rebalance leaders, and verify {#step-4-verify}
 
-Delete any `entity-operator` or `kafka-exporter` pod still on `node-0`, remove the temporary annotation, and rebalance preferred partition leaders (pass `--command-config` on Kafka 4.2 or `--admin.config` on Kafka 3.8/4.1 if internal auth is enabled):
+Delete any stateless `Deployment` pods (`mykafka-entity-operator-*`, `mykafka-kafka-exporter-*`) still on `node-0`, remove the temporary annotation, and rebalance preferred partition leaders (pass `--command-config` on Kafka 4.2 or `--admin.config` on Kafka 3.8/4.1 if internal auth is enabled):
 
 ```bash
-kubectl -n demo delete pod <stateless-pod-on-node-0>
+kubectl -n demo delete pod \
+  -l 'strimzi.io/cluster=mykafka,strimzi.io/component-type in (entity-operator,kafka-exporter)' \
+  --field-selector spec.nodeName=node-0
 kubectl -n demo annotate kafka mykafka strimzi.io/reconcile-ts-
 kubectl -n demo exec mykafka-broker-c4e8a1-0 -- \
   /opt/kafka/bin/kafka-leader-election.sh --bootstrap-server mykafka-kafka-bootstrap:9092 \
