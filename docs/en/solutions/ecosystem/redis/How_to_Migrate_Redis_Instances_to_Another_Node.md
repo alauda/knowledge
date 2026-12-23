@@ -5,6 +5,7 @@ kind:
   - Solution
 ProductsVersion:
   - 4.x
+id: KB261200033
 ---
 
 # How to Migrate Redis Instances to Another Node

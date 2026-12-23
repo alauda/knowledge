@@ -5,6 +5,7 @@ kind:
   - Solution
 ProductsVersion:
   - 4.x
+id: KB261200034
 ---
 
 # How to Migrate Kafka Instances to Another Node
