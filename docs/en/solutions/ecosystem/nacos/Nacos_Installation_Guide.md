@@ -193,7 +193,7 @@ spec descriptors) exposes the main knobs; you can also set them directly on the 
 | Group | CR path | Notes |
 |-------|---------|-------|
 | Topology | `global.mode`, `nacos.replicaCount` | `standalone` (default) or `cluster`. **Cluster mode requires `nacos.replicaCount` ≥ 3 and external MySQL storage** (see Storage), and is subject to the limitations below |
-| Storage | `nacos.storage.type`, `nacos.storage.db.*` | `embedded` (default; standalone only) or external `mysql` (`nacos.storage.db.{host,port,name,username,password}`) — required for cluster mode |
+| Storage | `nacos.storage.type`, `nacos.storage.db.*` | `embedded` (default; standalone only) or external `mysql` (`nacos.storage.db.{host,port,name,username,password,param}`) — required for cluster mode; **requires manual schema initialization** (see [External MySQL Prerequisites](#external-mysql-prerequisites)) |
 | Persistence | `persistence.enabled`, `persistence.data.storageClassName`, `persistence.data.resources.requests.storage` | retain embedded data across restarts |
 | Service | `service.type`, `service.nodePort` | `NodePort` (default) or `ClusterIP` + your own Gateway/Ingress |
 | Resources | `resources.requests.cpu`, `resources.requests.memory` | server container requests |
@@ -225,6 +225,63 @@ spec:
       resources: {requests: {storage: 5Gi}}
 ```
 
+### External MySQL Prerequisites
+
+> [!IMPORTANT]
+> Unlike earlier Alauda Nacos 2.x Helm charts, the upstream `nacos-group/nacos-k8s` chart wrapped by
+> this Operator does **not** include a database schema-initialization container or Job. You **must**
+> create the database and import the Nacos 3.x SQL schema **before** creating a `Nacos` CR with
+> `nacos.storage.type: mysql`. Starting Nacos against an empty database fails at startup with
+> `[migrate] config_info namespace migrate pre check failed`.
+
+1. **Create the database and a dedicated MySQL user** with full privileges on that database:
+
+   ```sql
+   CREATE DATABASE IF NOT EXISTS nacos DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+   CREATE USER IF NOT EXISTS 'nacos'@'%' IDENTIFIED BY '<strong-password>';
+   GRANT ALL PRIVILEGES ON nacos.* TO 'nacos'@'%';
+   FLUSH PRIVILEGES;
+   ```
+
+2. **Initialize the Nacos 3.0.1 schema** against that database before deploying the `Nacos` CR:
+   - Online environments: download `distribution/conf/mysql-schema.sql` from the matching upstream
+     release tag (`https://github.com/alibaba/nacos/blob/3.0.1/distribution/conf/mysql-schema.sql`)
+     and import it:
+     ```bash
+     mysql -h <mysql-host> -P <mysql-port> -u nacos -p nacos < mysql-schema.sql
+     ```
+   - Air-gapped environments: `/home/nacos/conf/mysql-schema.sql` is also bundled inside the
+     `nacos-server:v3.0.1` container image.
+
+3. **Check `nacos.storage.db.param` for MySQL 8.x.** The chart defaults `nacos.storage.db.param` to
+   `characterEncoding=utf8&connectTimeout=1000&socketTimeout=3000&autoReconnect=true&useSSL=false`.
+   When connecting to MySQL 8.x (`caching_sha2_password`) with `useSSL=false`, JDBC fails with
+   `Public Key Retrieval is not allowed` unless you append `allowPublicKeyRetrieval=true` (or enable
+   TLS / use `mysql_native_password`):
+
+   ```yaml
+   apiVersion: nacos-operator.alauda.io/v1
+   kind: Nacos
+   metadata:
+     name: nacos
+     namespace: nacos-demo
+   spec:
+     global:
+       mode: cluster
+     nacos:
+       replicaCount: 3
+       authToken: "<your-base64-secret-at-least-32-decoded-bytes>"
+       storage:
+         type: mysql
+         db:
+           host: "<mysql-host>"
+           port: 3306
+           name: nacos
+           username: nacos
+           password: "<strong-password>"
+           param: "characterEncoding=utf8&connectTimeout=1000&socketTimeout=3000&autoReconnect=true&useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC"
+   ```
+
 ## Known Limitations
 
 <!-- factory:auto:known-limitations BEGIN -->
@@ -254,6 +311,19 @@ kubectl -n <operator-namespace> delete csv nacos-operator.v3.0.1
 ```
 
 ## FAQ
+
+**Q: The Nacos pod fails to start with `java.lang.Exception: [migrate] config_info namespace migrate pre check failed`.**
+Reaching `ConfigMigrateService` means Nacos connected to MySQL, but the startup pre-check query
+against `config_info` failed on all retries. Container stdout (`kubectl logs`) only prints this
+outer exception — inspect `/home/nacos/logs/nacos.log` inside the container (or mounted PVC) for the
+underlying SQL or conflict message. The two typical causes are:
+1. **Uninitialized MySQL schema (most common on a fresh install):** the `config_info` table does not
+   exist (or the DB user lacks `SELECT` privileges). Import Nacos 3.0.1's `mysql-schema.sql` first
+   (see [External MySQL Prerequisites](#external-mysql-prerequisites)), then restart the pod.
+2. **Reusing or upgrading an existing Nacos 2.x database:** Nacos 3.x migrates the empty default
+   namespace (`tenant_id = ''`) to `'public'`. If `config_info` contains conflicting rows with the
+   same `(data_id, group_id)` under both `tenant_id = ''` and `tenant_id = 'public'`, resolve the
+   duplicates and ensure 3.x schema tables (such as `config_info_gray`) are present before restarting.
 
 **Q: The Nacos pod is in `CrashLoopBackOff` right after install.**
 Check the logs for `IllegalArgumentException: the length of secret key must ... >= 32 bytes`. That
