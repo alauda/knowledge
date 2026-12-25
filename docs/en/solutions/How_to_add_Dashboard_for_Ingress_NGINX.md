@@ -2314,6 +2314,1103 @@ Apply the manifest to the cluster:
 kubectl apply -f ingress-nginx-dashboards.yaml
 ```
 
+## Deploy Perses dashboards
+
+Perses dashboards are available on ACP 4.4 and later. Install **Alauda Container Platform Dashboard** in the target cluster, and ensure the Perses server and **Alauda Container Platform Dashboard Essentials** (`observe-api`) are running in the `global` cluster. See [Install Perses Dashboard Components](https://docs.alauda.io/container_platform/4.5/observability/monitor/install_monitor.html#install-perses-dashboard-components).
+
+Make sure ACP monitoring is collecting the component metrics in the target cluster, and use a kubeconfig with permission to create `PersesDashboard` resources in `cpaas-system`. The dashboards use the platform's `acp-observe` data source.
+
+When metrics and ServiceMonitor support are enabled for an `IngressNginx` instance, the Ingress NGINX Operator creates the metrics Service and `ServiceMonitor`. Verify that ACP monitoring is scraping that `ServiceMonitor` before you apply the dashboard manifest.
+
+### Step 1: Create the Perses dashboard manifest
+
+Save the following content as `ingress-nginx-perses-dashboards.yaml`.
+
+```yaml
+apiVersion: perses.dev/v1alpha2
+kind: PersesDashboard
+metadata:
+  name: ingress-nginx-controller-dashboard
+  namespace: cpaas-system
+  labels:
+    cpaas.io/dashboard.folder: container-platform
+    cpaas.io/dashboard.is.home.dashboard: 'false'
+    cpaas.io/dashboard.tag.applications: 'true'
+    cpaas.io/dashboard.tag.nginx: 'true'
+    cpaas.io/published: 'true'
+spec:
+  config:
+    display:
+      name: NGINX Ingress Controller Instance
+    duration: 1h
+    layouts:
+    - kind: Grid
+      spec:
+        items:
+        - content:
+            $ref: '#/spec/panels/0'
+          height: 3
+          width: 6
+          x: 0
+          'y': 0
+        - content:
+            $ref: '#/spec/panels/1'
+          height: 3
+          width: 6
+          x: 6
+          'y': 0
+        - content:
+            $ref: '#/spec/panels/2'
+          height: 3
+          width: 6
+          x: 12
+          'y': 0
+        - content:
+            $ref: '#/spec/panels/3'
+          height: 3
+          width: 3
+          x: 18
+          'y': 0
+        - content:
+            $ref: '#/spec/panels/4'
+          height: 3
+          width: 3
+          x: 21
+          'y': 0
+        - content:
+            $ref: '#/spec/panels/5'
+          height: 6
+          width: 8
+          x: 0
+          'y': 3
+        - content:
+            $ref: '#/spec/panels/6'
+          height: 6
+          width: 8
+          x: 8
+          'y': 3
+        - content:
+            $ref: '#/spec/panels/7'
+          height: 6
+          width: 8
+          x: 16
+          'y': 3
+    panels:
+      '0':
+        kind: Panel
+        spec:
+          display:
+            name: Controller Request Volume
+          plugin:
+            kind: StatChart
+            spec:
+              calculation: mean
+              colorMode: none
+              format:
+                unit: ops/sec
+              mappings:
+              - kind: Misc
+                spec:
+                  result:
+                    value: N/A
+                  value: 'null'
+              sparkline: {}
+              thresholds:
+                mode: absolute
+                steps:
+                - color: '#299c46'
+                  value: 0
+                - color: '#d44a3a'
+                  value: 80
+          queries:
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: ACPCourierQuery
+                spec:
+                  query: round(sum(irate(nginx_ingress_controller_requests{controller_class=~"$controller_class",controller_namespace=~"$controller_namespace"}[2m])), 0.001)
+      '1':
+        kind: Panel
+        spec:
+          display:
+            name: Controller Connections
+          plugin:
+            kind: StatChart
+            spec:
+              calculation: mean
+              colorMode: none
+              format:
+                unit: decimal
+              mappings:
+              - kind: Misc
+                spec:
+                  result:
+                    value: N/A
+                  value: 'null'
+              sparkline: {}
+              thresholds:
+                mode: absolute
+                steps:
+                - color: '#299c46'
+                  value: 0
+                - color: '#d44a3a'
+                  value: 80
+          queries:
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: ACPCourierQuery
+                spec:
+                  query: sum(avg_over_time(nginx_ingress_controller_nginx_process_connections{controller_class=~"$controller_class",controller_namespace=~"$controller_namespace",state="active"}[2m]))
+      '2':
+        kind: Panel
+        spec:
+          display:
+            name: Controller Success Rate (non-4|5xx responses)
+          plugin:
+            kind: StatChart
+            spec:
+              calculation: mean
+              colorMode: none
+              format:
+                unit: percent-decimal
+              mappings:
+              - kind: Misc
+                spec:
+                  result:
+                    value: N/A
+                  value: 'null'
+              sparkline: {}
+              thresholds:
+                mode: absolute
+                steps:
+                - color: rgba(245, 54, 54, 0.9)
+                  value: 0
+                - color: rgba(237, 129, 40, 0.89)
+                  value: 95
+                - color: rgba(50, 172, 45, 0.97)
+                  value: 99
+          queries:
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: ACPCourierQuery
+                spec:
+                  query: sum(rate(nginx_ingress_controller_requests{controller_class=~"$controller_class",controller_namespace=~"$controller_namespace",status!~"[4-5].*"}[2m])) / sum(rate(nginx_ingress_controller_requests{controller_class=~"$controller_class",controller_namespace=~"$controller_namespace"}[2m]))
+      '3':
+        kind: Panel
+        spec:
+          display:
+            name: Config Reloads
+          plugin:
+            kind: StatChart
+            spec:
+              calculation: sum
+              colorMode: none
+              format:
+                decimalPlaces: 0
+                unit: decimal
+              mappings:
+              - kind: Misc
+                spec:
+                  result:
+                    value: N/A
+                  value: 'null'
+              sparkline: {}
+              thresholds:
+                mode: absolute
+                steps:
+                - color: '#299c46'
+                  value: 0
+                - color: '#d44a3a'
+                  value: 80
+          queries:
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: ACPCourierQuery
+                spec:
+                  query: avg(irate(nginx_ingress_controller_success{controller_class=~"$controller_class",controller_namespace=~"$controller_namespace"}[1m])) * 60
+      '4':
+        kind: Panel
+        spec:
+          display:
+            name: Last Config Failed
+          plugin:
+            kind: StatChart
+            spec:
+              calculation: mean
+              colorMode: none
+              format:
+                decimalPlaces: 0
+                unit: decimal
+              mappings:
+              - kind: Misc
+                spec:
+                  result:
+                    value: N/A
+                  value: 'null'
+              sparkline: {}
+              thresholds:
+                mode: absolute
+                steps:
+                - color: '#299c46'
+                  value: 0
+                - color: '#d44a3a'
+                  value: 80
+          queries:
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: ACPCourierInstantQuery
+                spec:
+                  query: count(nginx_ingress_controller_config_last_reload_successful{controller_namespace=~"$controller_namespace"} == 0)
+      '5':
+        kind: Panel
+        spec:
+          display:
+            name: Network I/O pressure
+          plugin:
+            kind: TimeSeriesChart
+            spec:
+              legend:
+                mode: list
+                position: bottom
+                values:
+                - mean
+                - last-number
+              visual:
+                areaOpacity: 0.1
+                connectNulls: true
+                display: line
+                lineWidth: 2
+              yAxis:
+                format:
+                  unit: bytes/sec
+          queries:
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: ACPCourierQuery
+                spec:
+                  legendFormat: Received
+                  query: sum (irate (nginx_ingress_controller_request_size_sum{controller_class=~"$controller_class",controller_namespace=~"$controller_namespace"}[2m]))
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: ACPCourierQuery
+                spec:
+                  legendFormat: Sent
+                  query: sum (irate (nginx_ingress_controller_response_size_sum{controller_class=~"$controller_class",controller_namespace=~"$controller_namespace"}[2m]))
+      '6':
+        kind: Panel
+        spec:
+          display:
+            name: Average Memory Usage
+          plugin:
+            kind: TimeSeriesChart
+            spec:
+              legend:
+                mode: list
+                position: bottom
+                values:
+                - mean
+                - last-number
+              visual:
+                areaOpacity: 0
+                connectNulls: true
+                display: line
+                lineWidth: 2
+              yAxis:
+                format:
+                  unit: bytes
+          queries:
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: ACPCourierQuery
+                spec:
+                  legendFormat: nginx
+                  query: 'avg(nginx_ingress_controller_nginx_process_resident_memory_bytes{controller_class=~"$controller_class",controller_namespace=~"$controller_namespace"}) '
+      '7':
+        kind: Panel
+        spec:
+          display:
+            name: Average CPU Usage
+          plugin:
+            kind: TimeSeriesChart
+            spec:
+              legend:
+                mode: list
+                position: bottom
+                values:
+                - mean
+                - last-number
+              visual:
+                areaOpacity: 0
+                connectNulls: true
+                display: line
+                lineWidth: 2
+              yAxis:
+                format:
+                  unit: decimal
+          queries:
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: ACPCourierQuery
+                spec:
+                  legendFormat: nginx
+                  query: 'avg (rate (nginx_ingress_controller_nginx_process_cpu_seconds_total{controller_class=~"$controller_class",controller_namespace=~"$controller_namespace"}[2m])) '
+    variables:
+    - kind: ListVariable
+      spec:
+        allowAllValue: false
+        allowMultiple: false
+        defaultValue: ${DS_PROMETHEUS}
+        display:
+          hidden: true
+          name: datasource
+        name: DS_PROMETHEUS
+        plugin:
+          kind: StaticListVariable
+          spec:
+            values:
+            - grafana
+            - migration
+            - not
+            - supported
+    - kind: ListVariable
+      spec:
+        allowAllValue: false
+        allowMultiple: false
+        display:
+          hidden: false
+          name: Controller Namespace
+        name: controller_namespace
+        plugin:
+          kind: ACPCourierVariable
+          spec:
+            labelName: controller_namespace
+            matchers:
+            - nginx_ingress_controller_config_hash
+        sort: alphabetical-asc
+    - kind: ListVariable
+      spec:
+        allowAllValue: false
+        allowMultiple: false
+        display:
+          hidden: false
+          name: Ingress NGINX Instance
+        name: controller_class
+        plugin:
+          kind: ACPCourierVariable
+          spec:
+            labelName: controller_class
+            matchers:
+            - nginx_ingress_controller_config_hash{controller_namespace=~"$controller_namespace"}
+        sort: alphabetical-asc
+---
+apiVersion: perses.dev/v1alpha2
+kind: PersesDashboard
+metadata:
+  name: ingress-nginx-request-handling-performance-dashboard
+  namespace: cpaas-system
+  labels:
+    cpaas.io/dashboard.folder: container-platform
+    cpaas.io/dashboard.is.home.dashboard: 'false'
+    cpaas.io/dashboard.tag.applications: 'true'
+    cpaas.io/dashboard.tag.nginx: 'true'
+    cpaas.io/published: 'true'
+spec:
+  config:
+    display:
+      name: NGINX Ingress Traffic
+    duration: 1h
+    layouts:
+    - kind: Grid
+      spec:
+        items:
+        - content:
+            $ref: '#/spec/panels/0'
+          height: 7
+          width: 12
+          x: 0
+          'y': 0
+        - content:
+            $ref: '#/spec/panels/1'
+          height: 7
+          width: 12
+          x: 12
+          'y': 0
+        - content:
+            $ref: '#/spec/panels/2'
+          height: 8
+          width: 24
+          x: 0
+          'y': 7
+        - content:
+            $ref: '#/spec/panels/3'
+          height: 7
+          width: 12
+          x: 0
+          'y': 15
+        - content:
+            $ref: '#/spec/panels/4'
+          height: 7
+          width: 12
+          x: 12
+          'y': 15
+        - content:
+            $ref: '#/spec/panels/5'
+          height: 8
+          width: 24
+          x: 0
+          'y': 22
+        - content:
+            $ref: '#/spec/panels/6'
+          height: 8
+          width: 12
+          x: 0
+          'y': 30
+        - content:
+            $ref: '#/spec/panels/7'
+          height: 8
+          width: 12
+          x: 12
+          'y': 30
+        - content:
+            $ref: '#/spec/panels/8'
+          height: 8
+          width: 12
+          x: 0
+          'y': 38
+        - content:
+            $ref: '#/spec/panels/9'
+          height: 8
+          width: 12
+          x: 12
+          'y': 38
+        - content:
+            $ref: '#/spec/panels/10'
+          height: 8
+          width: 12
+          x: 0
+          'y': 46
+        - content:
+            $ref: '#/spec/panels/11'
+          height: 8
+          width: 12
+          x: 12
+          'y': 46
+        - content:
+            $ref: '#/spec/panels/12'
+          height: 8
+          width: 12
+          x: 0
+          'y': 54
+        - content:
+            $ref: '#/spec/panels/13'
+          height: 8
+          width: 12
+          x: 12
+          'y': 54
+    panels:
+      '0':
+        kind: Panel
+        spec:
+          display:
+            name: Ingress Request Volume
+          plugin:
+            kind: TimeSeriesChart
+            spec:
+              legend:
+                mode: table
+                position: right
+                values:
+                - mean
+              visual:
+                areaOpacity: 0.1
+                connectNulls: true
+                display: line
+                lineWidth: 2
+              yAxis:
+                format:
+                  unit: requests/sec
+          queries:
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: ACPCourierQuery
+                spec:
+                  legendFormat: '{{ingress}}'
+                  query: round(sum(irate(nginx_ingress_controller_requests{controller_class=~"$controller_class",controller_namespace=~"$controller_namespace",exported_namespace=~"$ingress_namespace",ingress=~"$ingress"}[2m])) by (ingress), 0.001)
+      '1':
+        kind: Panel
+        spec:
+          display:
+            name: Ingress Success Rate (non-4|5xx responses)
+          plugin:
+            kind: TimeSeriesChart
+            spec:
+              legend:
+                mode: table
+                position: right
+                values:
+                - mean
+              visual:
+                areaOpacity: 0
+                connectNulls: true
+                display: line
+                lineWidth: 2
+              yAxis:
+                format:
+                  unit: percent-decimal
+                max: 1
+                min: 0
+          queries:
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: ACPCourierQuery
+                spec:
+                  legendFormat: '{{ingress}}'
+                  query: sum(rate(nginx_ingress_controller_requests{controller_class=~"$controller_class",controller_namespace=~"$controller_namespace",exported_namespace=~"$ingress_namespace",ingress=~"$ingress",status!~"[4-5].*"}[2m])) by (ingress) / sum(rate(nginx_ingress_controller_requests{controller_class=~"$controller_class",controller_namespace=~"$controller_namespace",exported_namespace=~"$ingress_namespace",ingress=~"$ingress"}[2m])) by (ingress)
+      '10':
+        kind: Panel
+        spec:
+          display:
+            description: Percentage of 4xx and 5xx responses among all responses.
+            name: Response Error Rate by Method and Path
+          plugin:
+            kind: TimeSeriesChart
+            spec:
+              legend:
+                mode: table
+                position: right
+              visual:
+                areaOpacity: 0.1
+                connectNulls: false
+                display: line
+                lineWidth: 1
+              yAxis:
+                format:
+                  unit: percent-decimal
+                max: 1
+                min: 0
+          queries:
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: ACPCourierQuery
+                spec:
+                  legendFormat: '{{ingress}} {{method}} {{host}}{{path}}'
+                  query: sum by (ingress, method, host, path) (rate(nginx_ingress_controller_request_duration_seconds_count{ingress=~"$ingress",status=~"[4-5].*",controller_namespace=~"$controller_namespace",controller_class=~"$controller_class",exported_namespace=~"$ingress_namespace"}[5m])) / sum by (ingress, method, host, path) (rate(nginx_ingress_controller_request_duration_seconds_count{ingress=~"$ingress",controller_namespace=~"$controller_namespace",controller_class=~"$controller_class",exported_namespace=~"$ingress_namespace"}[5m]))
+      '11':
+        kind: Panel
+        spec:
+          display:
+            description: For each path observed, the sum of upstream request time
+            name: Upstream Response Time by Method and Path
+          plugin:
+            kind: TimeSeriesChart
+            spec:
+              legend:
+                mode: table
+                position: right
+              visual:
+                areaOpacity: 0.1
+                connectNulls: false
+                display: line
+                lineWidth: 1
+              yAxis:
+                format:
+                  unit: seconds
+          queries:
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: ACPCourierQuery
+                spec:
+                  legendFormat: '{{ingress}} {{method}} {{host}}{{path}}'
+                  query: sum by (ingress, method, host, path) (rate(nginx_ingress_controller_response_duration_seconds_sum{controller_namespace=~"$controller_namespace",controller_class=~"$controller_class",exported_namespace=~"$ingress_namespace",ingress=~"$ingress"}[5m]))
+      '12':
+        kind: Panel
+        spec:
+          display:
+            name: Response Error Rate by Method and Path
+          plugin:
+            kind: TimeSeriesChart
+            spec:
+              legend:
+                mode: table
+                position: right
+              visual:
+                areaOpacity: 0.1
+                connectNulls: false
+                display: line
+                lineWidth: 1
+              yAxis:
+                format:
+                  unit: requests/sec
+          queries:
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: ACPCourierQuery
+                spec:
+                  legendFormat: '{{ingress}} {{method}} {{host}}{{path}} {{status}}'
+                  query: "  sum (\n    rate(\n      nginx_ingress_controller_request_duration_seconds_count{ingress=~\"$ingress\",status=~\"[4-5].*\",controller_namespace=~\"$controller_namespace\",controller_class=~\"$controller_class\",exported_namespace=~\"$ingress_namespace\"}[5m]\n    )\n  ) by(ingress, method, host, path, status)\n"
+      '13':
+        kind: Panel
+        spec:
+          display:
+            name: Average Response Size by Method and Path
+          plugin:
+            kind: TimeSeriesChart
+            spec:
+              legend:
+                mode: table
+                position: right
+              visual:
+                areaOpacity: 0.1
+                connectNulls: false
+                display: line
+                lineWidth: 1
+              yAxis:
+                format:
+                  unit: bytes
+          queries:
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: ACPCourierQuery
+                spec:
+                  legendFormat: '{{ingress}} {{method}} {{host}}{{path}}'
+                  query: "sum (\n  rate (\n      nginx_ingress_controller_response_size_sum{ingress=~\"$ingress\",controller_namespace=~\"$controller_namespace\",controller_class=~\"$controller_class\",exported_namespace=~\"$ingress_namespace\"}[5m]\n  )\n)  by (ingress, method, host, path) / sum (\n  rate(\n      nginx_ingress_controller_response_size_count{ingress=~\"$ingress\",controller_namespace=~\"$controller_namespace\",controller_class=~\"$controller_class\",exported_namespace=~\"$ingress_namespace\"}[5m]\n  )\n) by (ingress, method, host, path)\n"
+      '2':
+        kind: Panel
+        spec:
+          display:
+            description: Summary computed over the last 6 hours.
+            name: Ingress Percentile Response Times and Transfer Rates
+          plugin:
+            kind: Table
+            spec:
+              columnSettings:
+              - header: Ingress
+                name: ingress
+                width: 200
+              - format:
+                  decimalPlaces: 2
+                  unit: seconds
+                header: P50 Latency
+                name: 'value #1'
+                width: 145
+              - format:
+                  decimalPlaces: 2
+                  unit: seconds
+                header: P90 Latency
+                name: 'value #2'
+                width: 145
+              - format:
+                  decimalPlaces: 2
+                  unit: seconds
+                header: P99 Latency
+                name: 'value #3'
+                width: 145
+              - format:
+                  decimalPlaces: 2
+                  unit: bytes/sec
+                header: IN
+                name: 'value #4'
+                width: 145
+              - format:
+                  decimalPlaces: 2
+                  unit: bytes/sec
+                header: OUT
+                name: 'value #5'
+                width: 145
+              - hide: true
+                name: timestamp
+              transforms:
+              - kind: MergeSeries
+                spec: {}
+          queries:
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: ACPCourierInstantQuery
+                spec:
+                  legendFormat: '{{ingress}} p50'
+                  query: histogram_quantile(0.50, sum(rate(nginx_ingress_controller_request_duration_seconds_bucket{ingress!="",controller_class=~"$controller_class",controller_namespace=~"$controller_namespace",ingress=~"$ingress",exported_namespace=~"$ingress_namespace"}[6h])) by (le, ingress))
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: ACPCourierInstantQuery
+                spec:
+                  legendFormat: '{{ingress}} p90'
+                  query: histogram_quantile(0.90, sum(rate(nginx_ingress_controller_request_duration_seconds_bucket{ingress!="",controller_class=~"$controller_class",controller_namespace=~"$controller_namespace",ingress=~"$ingress",exported_namespace=~"$ingress_namespace"}[6h])) by (le, ingress))
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: ACPCourierInstantQuery
+                spec:
+                  legendFormat: '{{ingress}} p99'
+                  query: histogram_quantile(0.99, sum(rate(nginx_ingress_controller_request_duration_seconds_bucket{ingress!="",controller_class=~"$controller_class",controller_namespace=~"$controller_namespace",ingress=~"$ingress",exported_namespace=~"$ingress_namespace"}[6h])) by (le, ingress))
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: ACPCourierInstantQuery
+                spec:
+                  legendFormat: '{{ingress}} request bytes'
+                  query: sum(rate(nginx_ingress_controller_request_size_sum{ingress!="",controller_class=~"$controller_class",controller_namespace=~"$controller_namespace",ingress=~"$ingress",exported_namespace=~"$ingress_namespace"}[6h])) by (ingress)
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: ACPCourierInstantQuery
+                spec:
+                  legendFormat: '{{ingress}} response bytes'
+                  query: sum(rate(nginx_ingress_controller_response_size_sum{ingress!="",controller_class=~"$controller_class",controller_namespace=~"$controller_namespace",ingress=~"$ingress",exported_namespace=~"$ingress_namespace"}[6h])) by (ingress)
+      '3':
+        kind: Panel
+        spec:
+          display:
+            name: Ingress Percentile Response Times (Ingress Namespaces)
+          plugin:
+            kind: TimeSeriesChart
+            spec:
+              legend:
+                mode: list
+                position: bottom
+              visual:
+                areaOpacity: 0
+                connectNulls: false
+                display: line
+                lineWidth: 1
+              yAxis:
+                format:
+                  unit: seconds
+          queries:
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: ACPCourierQuery
+                spec:
+                  legendFormat: P80
+                  query: histogram_quantile(0.80, sum(rate(nginx_ingress_controller_request_duration_seconds_bucket{ingress!="",controller_class=~"$controller_class",controller_namespace=~"$controller_namespace",ingress=~"$ingress",exported_namespace=~"$ingress_namespace"}[2m])) by (le))
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: ACPCourierQuery
+                spec:
+                  legendFormat: P90
+                  query: histogram_quantile(0.90, sum(rate(nginx_ingress_controller_request_duration_seconds_bucket{ingress!="",controller_class=~"$controller_class",controller_namespace=~"$controller_namespace",ingress=~"$ingress",exported_namespace=~"$ingress_namespace"}[2m])) by (le))
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: ACPCourierQuery
+                spec:
+                  legendFormat: P99
+                  query: histogram_quantile(0.99, sum(rate(nginx_ingress_controller_request_duration_seconds_bucket{ingress!="",controller_class=~"$controller_class",controller_namespace=~"$controller_namespace",ingress=~"$ingress",exported_namespace=~"$ingress_namespace"}[2m])) by (le))
+      '4':
+        kind: Panel
+        spec:
+          display:
+            description: Cumulative request count per latency bucket over the previous two minutes. Each legend value is the bucket upper bound in seconds; +Inf includes all requests.
+            name: Ingress Request Latency Buckets (Ingress Namespaces)
+          plugin:
+            kind: TimeSeriesChart
+            spec:
+              legend:
+                mode: list
+                position: bottom
+              visual:
+                areaOpacity: 0.1
+                connectNulls: true
+                display: line
+                lineWidth: 1
+              yAxis:
+                format:
+                  decimalPlaces: 0
+                  unit: decimal
+                label: Requests per 2 min
+          queries:
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: ACPCourierQuery
+                spec:
+                  legendFormat: '{{le}}'
+                  query: sum(increase(nginx_ingress_controller_request_duration_seconds_bucket{ingress!="",controller_class=~"$controller_class",controller_namespace=~"$controller_namespace",ingress=~"$ingress",exported_namespace=~"$ingress_namespace"}[2m])) by (le)
+      '5':
+        kind: Panel
+        spec:
+          display:
+            description: Certificate expiry for TLS secrets used by this Ingress NGINX instance. This metric is emitted per host/secret and does not include an ingress label.
+            name: Ingress Certificate Expiry
+          plugin:
+            kind: Table
+            spec:
+              columnSettings:
+              - header: Host
+                name: host
+                width: 240
+              - format:
+                  decimalPlaces: 2
+                  unit: decimal
+                header: TTL (days)
+                name: value
+                width: 150
+              - hide: true
+                name: timestamp
+          queries:
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: ACPCourierInstantQuery
+                spec:
+                  legendFormat: '{{host}}'
+                  query: (avg(nginx_ingress_controller_ssl_expire_time_seconds{namespace=~"$controller_namespace",class=~"$controller_class",exported_namespace=~"$ingress_namespace",host!="_",secret_name!=""}) by (host) - time()) / 86400
+      '6':
+        kind: Panel
+        spec:
+          display:
+            description: Total time for NGINX and upstream servers to process a request and send a response
+            name: Request Latency Percentiles
+          plugin:
+            kind: TimeSeriesChart
+            spec:
+              legend:
+                mode: list
+                position: bottom
+              visual:
+                areaOpacity: 0.1
+                connectNulls: false
+                display: line
+                lineWidth: 1
+              yAxis:
+                format:
+                  unit: seconds
+          queries:
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: ACPCourierQuery
+                spec:
+                  legendFormat: '.5'
+                  query: "histogram_quantile(\n  0.5,\n  sum by (le)(\n    rate(\n      nginx_ingress_controller_request_duration_seconds_bucket{ingress=~\"$ingress\",controller_namespace=~\"$controller_namespace\",controller_class=~\"$controller_class\",exported_namespace=~\"$ingress_namespace\"}[5m]\n    )\n  )\n)"
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: ACPCourierQuery
+                spec:
+                  legendFormat: '.95'
+                  query: "histogram_quantile(\n  0.95,\n  sum by (le)(\n    rate(\n    nginx_ingress_controller_request_duration_seconds_bucket{ingress=~\"$ingress\",controller_namespace=~\"$controller_namespace\",controller_class=~\"$controller_class\",exported_namespace=~\"$ingress_namespace\"}[5m]\n    )\n  )\n)"
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: ACPCourierQuery
+                spec:
+                  legendFormat: '.99'
+                  query: "histogram_quantile(\n  0.99,\n  sum by (le)(\n    rate(\n      nginx_ingress_controller_request_duration_seconds_bucket{ingress=~\"$ingress\",controller_namespace=~\"$controller_namespace\",controller_class=~\"$controller_class\",exported_namespace=~\"$ingress_namespace\"}[5m]\n    )\n  )\n)"
+      '7':
+        kind: Panel
+        spec:
+          display:
+            description: The time spent on receiving the response from the upstream server
+            name: Upstream Response Latency Percentiles
+          plugin:
+            kind: TimeSeriesChart
+            spec:
+              legend:
+                mode: list
+                position: bottom
+              visual:
+                areaOpacity: 0.1
+                connectNulls: false
+                display: line
+                lineWidth: 1
+              yAxis:
+                format:
+                  unit: seconds
+          queries:
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: ACPCourierQuery
+                spec:
+                  legendFormat: '.5'
+                  query: "histogram_quantile(\n  0.5,\n  sum by (le)(\n    rate(\n      nginx_ingress_controller_response_duration_seconds_bucket{ingress=~\"$ingress\",controller_namespace=~\"$controller_namespace\",controller_class=~\"$controller_class\",exported_namespace=~\"$ingress_namespace\"}[5m]\n    )\n  )\n)"
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: ACPCourierQuery
+                spec:
+                  legendFormat: '.95'
+                  query: "histogram_quantile(\n  0.95,\n  sum by (le)(\n    rate(\n    nginx_ingress_controller_response_duration_seconds_bucket{ingress=~\"$ingress\",controller_namespace=~\"$controller_namespace\",controller_class=~\"$controller_class\",exported_namespace=~\"$ingress_namespace\"}[5m]\n    )\n  )\n)"
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: ACPCourierQuery
+                spec:
+                  legendFormat: '.99'
+                  query: "histogram_quantile(\n  0.99,\n  sum by (le)(\n    rate(\n      nginx_ingress_controller_response_duration_seconds_bucket{ingress=~\"$ingress\",controller_namespace=~\"$controller_namespace\",controller_class=~\"$controller_class\",exported_namespace=~\"$ingress_namespace\"}[5m]\n    )\n  )\n)"
+      '8':
+        kind: Panel
+        spec:
+          display:
+            name: Request Rate by Method and Path
+          plugin:
+            kind: TimeSeriesChart
+            spec:
+              legend:
+                mode: table
+                position: right
+              visual:
+                areaOpacity: 0.1
+                connectNulls: false
+                display: line
+                lineWidth: 1
+              yAxis:
+                format:
+                  unit: requests/sec
+          queries:
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: ACPCourierQuery
+                spec:
+                  legendFormat: '{{ingress}} {{method}} {{host}}{{path}}'
+                  query: "  sum by (ingress, method, host, path)(\n    rate(\n      nginx_ingress_controller_request_duration_seconds_count{ingress=~\"$ingress\",controller_namespace=~\"$controller_namespace\",controller_class=~\"$controller_class\",exported_namespace=~\"$ingress_namespace\"}[5m]\n    )\n  )\n"
+      '9':
+        kind: Panel
+        spec:
+          display:
+            description: For each path observed, its median upstream response time
+            name: Median Upstream Response Time by Method and Path
+          plugin:
+            kind: TimeSeriesChart
+            spec:
+              legend:
+                mode: table
+                position: right
+              visual:
+                areaOpacity: 0.1
+                connectNulls: false
+                display: line
+                lineWidth: 1
+              yAxis:
+                format:
+                  unit: seconds
+          queries:
+          - kind: TimeSeriesQuery
+            spec:
+              plugin:
+                kind: ACPCourierQuery
+                spec:
+                  legendFormat: '{{ingress}} {{method}} {{host}}{{path}}'
+                  query: "histogram_quantile(\n  .5,\n  sum by (le, ingress, method, host, path)(\n    rate(\n      nginx_ingress_controller_response_duration_seconds_bucket{ingress=~\"$ingress\",controller_namespace=~\"$controller_namespace\",controller_class=~\"$controller_class\",exported_namespace=~\"$ingress_namespace\"}[5m]\n    )\n  )\n)"
+    variables:
+    - kind: ListVariable
+      spec:
+        allowAllValue: false
+        allowMultiple: false
+        defaultValue: ${DS_PROMETHEUS}
+        display:
+          hidden: true
+          name: datasource
+        name: DS_PROMETHEUS
+        plugin:
+          kind: StaticListVariable
+          spec:
+            values:
+            - grafana
+            - migration
+            - not
+            - supported
+    - kind: ListVariable
+      spec:
+        allowAllValue: false
+        allowMultiple: false
+        display:
+          hidden: false
+          name: Controller Namespace
+        name: controller_namespace
+        plugin:
+          kind: ACPCourierVariable
+          spec:
+            labelName: controller_namespace
+            matchers:
+            - nginx_ingress_controller_config_hash
+        sort: alphabetical-asc
+    - kind: ListVariable
+      spec:
+        allowAllValue: false
+        allowMultiple: false
+        display:
+          hidden: false
+          name: Ingress NGINX Instance
+        name: controller_class
+        plugin:
+          kind: ACPCourierVariable
+          spec:
+            labelName: controller_class
+            matchers:
+            - nginx_ingress_controller_config_hash{controller_namespace=~"$controller_namespace"}
+        sort: alphabetical-asc
+    - kind: ListVariable
+      spec:
+        allowAllValue: true
+        allowMultiple: true
+        customAllValue: .*
+        display:
+          hidden: false
+          name: Ingress Namespace
+        name: ingress_namespace
+        plugin:
+          kind: ACPCourierVariable
+          spec:
+            labelName: exported_namespace
+            matchers:
+            - nginx_ingress_controller_requests{controller_namespace=~"$controller_namespace",controller_class=~"$controller_class"}
+        sort: alphabetical-asc
+    - kind: ListVariable
+      spec:
+        allowAllValue: true
+        allowMultiple: true
+        customAllValue: .*
+        display:
+          hidden: false
+          name: Ingress
+        name: ingress
+        plugin:
+          kind: ACPCourierVariable
+          spec:
+            labelName: ingress
+            matchers:
+            - nginx_ingress_controller_requests{controller_namespace=~"$controller_namespace",controller_class=~"$controller_class",exported_namespace=~"$ingress_namespace"}
+        sort: alphabetical-asc
+```
+
+### Step 2: Apply the Perses dashboard manifest
+
+```shell
+kubectl apply -f ingress-nginx-perses-dashboards.yaml
+```
+
+### Verify the Perses dashboards
+
+```shell
+kubectl get persesdashboards.perses.dev -n cpaas-system \
+  ingress-nginx-controller-dashboard \
+  ingress-nginx-request-handling-performance-dashboard
+```
+
+In **Platform Management**, go to **Operations Center** > **Monitor** > **Dashboards (Perses)** and select the target cluster. Open the two dashboards in the `container-platform` folder. In the controller dashboard, select the controller namespace and instance and check request volume and configuration reload metrics. In the traffic dashboard, switch the Ingress namespace and Ingress, and check request volume, success rate, and latency.
+
+To remove the Perses dashboards, run `kubectl delete -f ingress-nginx-perses-dashboards.yaml`.
+
 ## Dashboard Details
 
 ### NGINX Ingress Controller Instance

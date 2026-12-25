@@ -17,7 +17,10 @@ on:
 jobs:
   build:
     if: "!contains(github.event.head_commit.message, '[skip ci]')"
-    runs-on: ubuntu-latest
+    # ubuntu-latest became ubuntu-26.04 on 2026-10-27. The locked Playwright (1.57, pulled in
+    # by @alauda/doom) cannot install its browser there, so `yarn --immutable` failed on every
+    # run from then on. Return to ubuntu-latest once the locked Playwright supports 26.04.
+    runs-on: ubuntu-24.04
     environment: translate
     env:
       AZURE_OPENAI_API_KEY: ${{ secrets.AZURE_OPENAI_API_KEY }}
@@ -55,13 +58,32 @@ jobs:
       - name: Install dependencies (immutable)
         run: yarn --immutable
 
+      # The integrity check is what stands between a truncated machine
+      # translation and the published site, so it is itself tested -- on every
+      # event, not just the pushes that translate.
+      - name: Test the translation integrity check
+        run: yarn test:translation
+
+      # Check translations changed by this PR and manually translated pages.
+      # Unchanged automatic translations of English-only edits are regenerated
+      # and checked by "Translate and verify" after the merge to main.
+      - name: Check the translations this branch changes
+        if: github.event_name == 'pull_request'
+        run: node scripts/check-translation-integrity.mjs --since origin/${{ github.base_ref }}
+
       - name: generate id
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         run: ./add_id.sh docs/en/solutions && ./add_id.sh docs/en/articles
 
-      - name: translate
+      # Translate, verify, and retranslate whatever came back incomplete. A single
+      # pass is not trustworthy: this model has dropped a whole section, invented
+      # a table, and rewritten link targets into the literal `URL` from its own
+      # prompt example -- none of which the build would notice. If a document is
+      # still incomplete after the retries, this step fails and nothing is
+      # committed, so a short page never reaches the site.
+      - name: Translate and verify
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        run: yarn translate -s en -t zh -g "*"
+        run: node scripts/translate-verified.mjs
 
       - name: Build
         run: yarn build
@@ -81,3 +103,17 @@ jobs:
         with:
           branch: ${{ github.ref }}
           github_token: ${{ secrets.KNOWLEDGE_SECRET }}
+
+      # Nothing is committed unless the build passes, so a failed run otherwise
+      # discards the generated translations and leaves no way to see what the
+      # model produced. Keep them for post-mortems. docs/en is included because
+      # add_id.sh rewrites it earlier in the same run.
+      - name: Upload generated docs on failure
+        if: failure() && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@v4
+        with:
+          name: generated-docs-${{ github.run_id }}
+          path: |
+            docs/en
+            docs/zh
+          retention-days: 7
