@@ -28,13 +28,14 @@ This document uses "Primary" and "Replica" to refer to the main Redis node and i
 Use this procedure when:
 
 - The S3 object-storage backup and restore path is not available.
-- The two clusters have no network path between them, or the instances cannot be exposed outside their cluster. This procedure needs only access to the Kubernetes API of both clusters.
 - Writes from the client application can be stopped for the duration of the migration window.
 - The Redis version and configuration on the source and the target are compatible.
 
+The procedure needs only access to the Kubernetes API of both clusters. It therefore also works when the two clusters have no network path between them, or when the instances cannot be exposed outside their cluster.
+
 Use a different guide in these cases:
 
-- **The migration must be online, or the instances can reach each other over the network.** See [Migrate Redis Data Across Kubernetes Clusters](./How_to_Migrate_Redis_Across_Clusters.md), which copies the data directly between the two instances with RedisShake.
+- **The migration must be online.** See [Migrate Redis Data Across Kubernetes Clusters](./How_to_Migrate_Redis_Across_Clusters.md), which uses RedisShake to replicate the data over the network while the source stays in service.
 - **The instance stays in the same cluster and only moves to other nodes.** See [How to Migrate Redis Instances to Another Node](./How_to_Migrate_Redis_Instances_to_Another_Node.md).
 
 ## Prerequisites
@@ -143,10 +144,12 @@ kubectl --context <target-context> -n <namespace> get redis.middleware.alauda.io
 ```
 
 :::danger Do not delete the pod
-Deleting the pod instead of restarting Redis in place breaks the import:
+Restart Redis in place instead of deleting the pod. If the recreated pod gets a new IP address, deleting it breaks the import:
 
-- **Forced deletion (`--grace-period=0 --force`) loses the imported data.** The old Redis process keeps running for a short time, and Sentinel still reports it as the Primary. The recreated pod joins it as a Replica, and the full sync replaces the imported data with the empty dataset. The instance still becomes `Ready`.
-- **Normal deletion leaves the instance in `Initializing`.** The pod takes about five minutes to stop, and the recreated pod then tries to replicate from the address of the deleted pod.
+- **A forced deletion (`--grace-period=0 --force`) loses the imported data.** The old Redis process keeps running for a short time, and Sentinel still reports it as the Primary. The recreated pod joins it as a Replica, and the full sync replaces the imported data with the empty dataset. The instance still becomes `Ready`.
+- **A normal deletion leaves the instance in `Initializing`.** The pod takes about five minutes to stop, and the recreated pod then tries to replicate from the old address.
+
+Some network plugins, such as Kube-OVN, keep the IP address of a StatefulSet pod by default. Do not rely on this: after a forced deletion, the old and the new Redis process can still use the same PVC at the same time.
 :::
 
 ### 8. Verify the Imported Data
@@ -200,7 +203,7 @@ Finally, update the client application's Redis/Sentinel address, credentials, an
 
 - **Freeze writes before `BGSAVE`, not after.** The snapshot is a point-in-time copy; anything written after it is lost on cutover.
 - **Verify the checksum on both sides.** A truncated `kubectl cp` produces a file that Redis may partially load without an obvious error.
-- **Restart Redis with `SHUTDOWN NOSAVE`, and do not delete the pod.** A plain `SHUTDOWN` saves the empty in-memory dataset over the imported `dump.rdb`, and deleting the pod breaks the import as described in [step 7](#restart-redis).
+- **Restart Redis with `SHUTDOWN NOSAVE`, and do not delete the pod.** A plain `SHUTDOWN` saves the empty in-memory dataset over the imported `dump.rdb`, and deleting the pod can lose the imported data as described in [step 7](#restart-redis).
 - **Keep the target at zero replicas until the data is verified.** Scaling out before verification propagates a bad dataset to the new Replicas through a full sync.
 - **Use the RDB parameter template.** With the AOF template the imported snapshot is ignored on startup.
 - **The Replica PVCs are new.** Restoring the replica count provisions fresh PVCs from the new StorageClass and populates them by full sync; the old cluster's volumes are never reused.
