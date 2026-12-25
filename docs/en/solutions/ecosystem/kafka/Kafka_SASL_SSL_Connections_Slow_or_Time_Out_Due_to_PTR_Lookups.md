@@ -331,11 +331,10 @@ List the ranges that need a reverse zone:
 | --- | --- | --- |
 | Every Pod CIDR | `192.168.0.0/16` | `168.192.in-addr.arpa` |
 | The Service CIDR | `10.96.0.0/16` | `96.10.in-addr.arpa` |
-| The range that the CNI uses for SNAT, if Kafka sees peer addresses from it | `100.64.0.0/16` | `64.100.in-addr.arpa` |
 
 The Service CIDR is required even though Kafka never sees a ClusterIP as a peer address. The original `in-addr.arpa` zone also answers the reverse lookups of Services. If the narrowed configuration leaves the Service CIDR out, those lookups go to the unreachable upstream and time out for every workload in the cluster.
 
-The `kubernetes` plugin also accepts CIDR notation. Use it for ranges that do not end on an octet boundary, for example `10.96.0.0/12`.
+The `kubernetes` plugin also accepts CIDR notation, for example `10.96.0.0/16`, in place of the reverse zone name.
 
 ### 1. Back Up the CoreDNS Configuration
 
@@ -383,7 +382,19 @@ Use the reverse zones that match the actual CIDRs of the cluster. Before making 
 
 Step 2 does not help peer addresses outside the configured zones. Their PTR queries still go to the unreachable upstream, so the connections stay slow. This is common for NodePort clients, because Kafka then sees a node address or an external client address.
 
-Skip this step only if every peer address measured in [diagnosis step 6](#measure-reverse-dns-latency) is inside a zone from step 2. Otherwise, add verified mappings for the stable addresses to the CoreDNS `hosts` plugin or to the authoritative internal DNS service:
+Skip this step only if every peer address measured in [diagnosis step 6](#measure-reverse-dns-latency) is inside a zone from step 2. Otherwise, use the option that fits each address range:
+
+**A range that only the CNI uses, such as the SNAT or join subnet.** Add its reverse zone to the `kubernetes` line from step 2, so that every address in the range receives an immediate `NXDOMAIN`. For example, for `100.64.0.0/16`:
+
+```text
+kubernetes cluster.local 168.192.in-addr.arpa 96.10.in-addr.arpa 64.100.in-addr.arpa ip6.arpa {
+    pods insecure
+    fallthrough ip6.arpa
+    ttl 30
+}
+```
+
+**Node or external client addresses.** Add verified mappings for the stable addresses to the CoreDNS `hosts` plugin or to the authoritative internal DNS service:
 
 ```text
 hosts {
