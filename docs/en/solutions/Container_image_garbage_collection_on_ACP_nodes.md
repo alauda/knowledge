@@ -26,6 +26,16 @@ When disk pressure occurs while the unused images on the node are still younger 
 
 Tuning kubelet image-GC fields on Alauda Container Platform is a node-level kubelet configuration change. On a typical upstream node, the kubelet reads its on-disk configuration file at `/var/lib/kubelet/config.yaml` and is restarted with `systemctl restart kubelet` so new values take effect; confirm the actual delivery path for this cluster against the node-level operations runbook before editing. The document on disk follows the standard upstream `KubeletConfiguration` struct, and the image-GC fields sit at the top level — set new values for `imageMinimumGCAge`, `imageGCHighThresholdPercent`, `imageGCLowThresholdPercent`, or `imageMaximumGCAge` there, then confirm them through the `configz` diagnostic below before declaring the change effective.
 
+When the image filesystem is full because of unused images, cleanup can be performed directly on the affected node. `crictl rmi --prune` removes images that are not in use; it does not remove images referenced by running containers. In one confirmed recovery, running it reduced containerd filesystem usage to about 50%, after which periodic cleanup was recommended.
+
+> **Warning:** Removing unused images can make a later Pod start pull its image again, and the pull can fail if the registry is unavailable. Run this only after the disk check identifies unused images as the consumer, during a maintenance window when image pulls are possible. There is no rollback for removed image data; pull the image again when it is needed.
+
+```bash
+crictl images
+crictl rmi --prune
+df -h /var/lib/containerd /containerd 2>/dev/null
+```
+
 ```yaml
 apiVersion: kubelet.config.k8s.io/v1beta1
 kind: KubeletConfiguration

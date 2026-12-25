@@ -206,3 +206,12 @@ EOF
 # wait for the egress gateway to be ready
 kubectl -n ${GW_NAMESPACE} wait --for=condition=Ready=true veg/${GW_NAME}
 ```
+
+### Inspecting the gateway Pod when BFD is enabled
+
+The gateway workload is present even when it does not contain a container named `gateway`. When BFD is enabled and `bfdd-control status` reports `state=Up`, the BFD container is named `bfdd`. For commands in this guide that use `-c gateway`, use `-c bfdd` for that workload instead.
+
+```bash
+kubectl -n ${GW_NAMESPACE} get pod -l ovn.kubernetes.io/vpc-egress-gateway=${GW_NAME} -o custom-columns=NAME:.metadata.name,CONTAINERS:.spec.containers[*].name
+kubectl -n ${GW_NAMESPACE} exec <gateway-pod> -c bfdd -- bfdd-control status
+```

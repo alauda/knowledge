@@ -11,6 +11,19 @@ tags:
 
 ## Overview
 MetalLB offers an implementation of network load balancer(LoadBalancer type of Service) for on-prem Kubernetes cluster. It provides an externally-accessible IP address that client can send traffic to the corresponding Pods on your cluster. The externally-accessible IP is announced through standard ARP/NAD requests or BGP protocol to achieve a fast fail over or high availability.
+
+## Viewing MetalLB Logs
+
+MetalLB controller and speaker output is Kubernetes workload logging. In the platform console, open the **Kubernetes logs** view and select the Pod whose name contains `metallb`; do not look for it under product logs or application logs.
+
+From the command line, list the MetalLB Pods and read their standard output:
+
+```bash
+kubectl get pods -n metallb-system -o wide
+kubectl logs -n metallb-system <metallb-pod> --all-containers --tail=200
+```
+
+Use the `controller` or `speaker` container name when a Pod contains more than one container. The `MetalLB` custom resource's `spec.logLevel` controls the controller and speaker verbosity; supported values include `all`, `debug`, `info`, `warn`, `error`, and `none`.
 ## Prerequisites
 
 1. Kubernetes Cluster managed by ACP.
