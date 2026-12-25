@@ -215,7 +215,7 @@ kafka.network.Acceptor.assignNewConnection
 
 This thread state is not a Java monitor deadlock. The processor appears `RUNNABLE` because it is blocked in a native DNS resolver call. The Acceptor then blocks while trying to place another connection into a full processor connection queue.
 
-### 6. Measure Reverse DNS Latency from the Kafka Pod
+### 6. Measure Reverse DNS Latency from the Kafka Pod {#measure-reverse-dns-latency}
 
 Test all peer IP ranges observed in Kafka logs or `/proc/net/tcp`, including Pod IPs and node/CNI/SNAT addresses:
 
@@ -323,20 +323,28 @@ Changing Kafka authorization does not resolve this issue because authorization o
 
 ## Resolution
 
-Configure CoreDNS to be authoritative for the Kubernetes Pod reverse zone and to return `NXDOMAIN` immediately for unknown addresses in that zone.
+Configure CoreDNS to be authoritative for the reverse zones of the cluster networks and to return `NXDOMAIN` immediately for unknown addresses in those zones.
 
-For Pod CIDR `192.168.0.0/16`, the reverse zone is:
+List the ranges that need a reverse zone:
 
-```text
-168.192.in-addr.arpa
-```
+| Range | Example | Reverse zone |
+| --- | --- | --- |
+| Every Pod CIDR | `192.168.0.0/16` | `168.192.in-addr.arpa` |
+| The Service CIDR | `10.96.0.0/16` | `96.10.in-addr.arpa` |
+| The range that the CNI uses for SNAT, if Kafka sees peer addresses from it | `100.64.0.0/16` | `64.100.in-addr.arpa` |
+
+The Service CIDR is required even though Kafka never sees a ClusterIP as a peer address. The original `in-addr.arpa` zone also answers the reverse lookups of Services. If the narrowed configuration leaves the Service CIDR out, those lookups go to the unreachable upstream and time out for every workload in the cluster.
+
+The `kubernetes` plugin also accepts CIDR notation. Use it for ranges that do not end on an octet boundary, for example `10.96.0.0/12`.
 
 ### 1. Back Up the CoreDNS Configuration
 
 ```bash
 kubectl -n kube-system get configmap <coredns-configmap> -o yaml \
-  > coredns-before-kafka-ptr-fix.yaml
+  | sed '/^  resourceVersion:/d' > coredns-before-kafka-ptr-fix.yaml
 ```
+
+The `sed` command removes `resourceVersion`. With that field in the file, Kubernetes rejects the restore with a conflict error once the ConfigMap has changed.
 
 ### 2. Narrow the Kubernetes Reverse Zone
 
@@ -353,7 +361,7 @@ kubernetes cluster.local in-addr.arpa ip6.arpa {
 To:
 
 ```text
-kubernetes cluster.local 168.192.in-addr.arpa ip6.arpa {
+kubernetes cluster.local 168.192.in-addr.arpa 96.10.in-addr.arpa ip6.arpa {
     pods insecure
     fallthrough ip6.arpa
     ttl 30
@@ -362,18 +370,20 @@ kubernetes cluster.local 168.192.in-addr.arpa ip6.arpa {
 
 This configuration has the following behavior:
 
-- A known Kubernetes PTR in `192.168.0.0/16` is returned normally.
-- An unknown address in `192.168.0.0/16` receives an immediate `NXDOMAIN`.
+- A known Kubernetes PTR in the Pod CIDR or the Service CIDR is returned normally.
+- An unknown address in either range receives an immediate `NXDOMAIN`.
 - Other IPv4 reverse zones are outside the Kubernetes plugin's configured authority and can continue to later plugins or the appropriate upstream resolver.
 - The existing IPv6 fallthrough behavior is preserved.
 
 :::warning Configuration Boundary
-Use the reverse zone that matches the actual Pod CIDR. Before making the plugin authoritative, confirm that no required PTR records in that zone are served exclusively by another DNS system. Configure every Pod CIDR when the cluster uses multiple ranges. Do not make all of `in-addr.arpa` non-fallthrough unless the cluster DNS is intended to be authoritative for every IPv4 reverse zone.
+Use the reverse zones that match the actual CIDRs of the cluster. Before making the plugin authoritative, confirm that no required PTR records in those zones are served exclusively by another DNS system. Do not make all of `in-addr.arpa` non-fallthrough unless the cluster DNS is intended to be authoritative for every IPv4 reverse zone.
 :::
 
-### 3. Optionally Add PTR Records for Stable Node or SNAT Addresses
+### 3. Cover Peer Addresses Outside the Cluster Networks
 
-If Kafka consistently sees stable node, CNI, or SNAT addresses that require names, add verified mappings to the CoreDNS `hosts` plugin or to the authoritative internal DNS service:
+Step 2 does not help peer addresses outside the configured zones. Their PTR queries still go to the unreachable upstream, so the connections stay slow. This is common for NodePort clients, because Kafka then sees a node address or an external client address.
+
+Skip this step only if every peer address measured in [diagnosis step 6](#measure-reverse-dns-latency) is inside a zone from step 2. Otherwise, add verified mappings for the stable addresses to the CoreDNS `hosts` plugin or to the authoritative internal DNS service:
 
 ```text
 hosts {
@@ -409,7 +419,7 @@ Test known and unknown addresses again:
 kubectl -n <namespace> exec <broker-pod> -c kafka -- bash -c '
   TIMEFORMAT="elapsed=%3R sec"
 
-  for ip in <known-peer-ip> <unknown-or-retired-pod-ip>; do
+  for ip in <known-peer-ip> <unknown-or-retired-pod-ip> <service-cluster-ip> <node-or-snat-ip>; do
     echo "===== PTR $ip ====="
     { time timeout 3 getent hosts "$ip"; } 2>&1
     echo "exit_code=$?"
@@ -419,7 +429,7 @@ kubectl -n <namespace> exec <broker-pod> -c kafka -- bash -c '
 
 Expected results:
 
-- Known PTR: millisecond response and `exit_code=0`.
+- Known PTR, including a Service ClusterIP: millisecond response and `exit_code=0`.
 - Unknown PTR: millisecond response and `exit_code=2`.
 - No lookup should wait for the previous multi-second timeout.
 
@@ -459,14 +469,14 @@ The queue should drain toward zero and remain low under normal connection load. 
 - CoreDNS `NXDOMAIN`, `SERVFAIL`, and timeout behavior
 - Absence of `getHostByAddr` in new `EXTERNAL-9094` thread dumps
 
-In the reproduced environment, reverse DNS tests and broker connectivity returned to normal after CoreDNS was changed to use the specific Pod reverse zone without IPv4 fallthrough. Final acceptance should still include production application validation.
+In the reproduced environment, reverse DNS tests and broker connectivity returned to normal after CoreDNS was changed to use the specific Pod reverse zone without IPv4 fallthrough. The Service CIDR zone, the SNAT zone, and the rollback commands in this guide were verified separately with CoreDNS 1.11.1. Final acceptance should still include production application validation.
 
 ## Rollback
 
 If the DNS change affects a required reverse zone, restore the saved ConfigMap:
 
 ```bash
-kubectl apply -f coredns-before-kafka-ptr-fix.yaml
+kubectl replace -f coredns-before-kafka-ptr-fix.yaml
 kubectl -n kube-system get pod | grep coredns
 ```
 
@@ -478,7 +488,7 @@ If CoreDNS is managed by Helm or another platform controller, persist the valida
 
 Upgrade to a product-supported Kafka and operator combination that contains the KAFKA-8562 fix.
 
-Apache Kafka lists the fix in versions 2.7.2, 2.8.1, and 3.0.0. Strimzi 0.25.0 provides Kafka 2.7.x, and 2.8.x images, so none of its standard Kafka images contain this fix. Do not introduce an unsupported custom broker image only to change the Kafka patch version. Follow the Alauda-supported operator and Kafka upgrade path to a maintained release.
+Apache Kafka lists the fix in versions 2.7.2, 2.8.1, and 3.0.0. Strimzi 0.25.0 provides Kafka 2.7.0, 2.7.1, and 2.8.0 images, so none of its standard Kafka images contain this fix. Do not introduce an unsupported custom broker image only to change the Kafka patch version. Follow the Alauda-supported operator and Kafka upgrade path to a maintained release.
 
 Also review systems that perform plain TCP health checks against the `SASL_SSL` listener. A TCP-only check opens a connection without completing TLS and can create repeated `SSL handshake failed` messages. Prefer a Kafka-aware or TLS-aware check where available.
 
